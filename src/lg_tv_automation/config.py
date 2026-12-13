@@ -55,6 +55,7 @@ class TvProfile:
     picture_mode: str
     tru_motion: str | None
     game_features: bool  # Game Optimizer, ALLM, VRR and 4:4:4 bypass together
+    tone_mapping: str | None = None  # HDR Dynamic Tone Mapping (on/off/HGIG) of the picture mode; None leaves it
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,8 @@ class MovieSection:
     sdr_picture_mode: str = "filmMaker"
     hdr_picture_mode: str = "hdrFilmMaker"
     tru_motion: str = "cinemaClear"
+    # mpv tone-maps HDR to the peak KDE has for the TV (BT.2390, see mpv.conf); HGIG stops the TV mapping again.
+    hdr_tone_mapping: str = "HGIG"
 
 
 @dataclass(frozen=True)
@@ -110,7 +113,7 @@ class Config:
     def movie_profile(self, *, hdr: bool) -> TvProfile:
         m = self.movie
         return TvProfile(m.label, m.icon, m.hdr_picture_mode if hdr else m.sdr_picture_mode,
-                         m.tru_motion, game_features=False)
+                         m.tru_motion, game_features=False, tone_mapping=m.hdr_tone_mapping if hdr else None)
 
     def desktop_profile(self) -> TvProfile:
         d = self.desktop

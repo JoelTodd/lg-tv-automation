@@ -114,9 +114,13 @@ screenshots fail, the signal flag is used alone, with one log line.
    when it returns, which is why this comes after step 3's wait. Failure is a
    warning here; step 6 decides.
 5. **TruMotion** (movies only): current app, then per-mode category, verified.
+   Then, for HDR, **Dynamic Tone Mapping** `HGIG` (SSAP system write, stored per
+   picture mode, so the desktop's Expert setting is untouched), verified. Read
+   it without `current_app`: with it the C4 answers "no matched result from
+   DB", while TruMotion needs it.
 6. **Final check**: HDMI 1 in front, a signal and a measured picture (or
    both back within 6 s; a picture seen in the last 3 s counts), and picture
-   mode/TruMotion still right. A mismatch is repaired once. A signal without
+   mode/TruMotion/tone mapping still right. A mismatch is repaired once. A signal without
    a picture, or any persistent failure, is critical.
 
 The flags are written once. Re-sending them after picture writes changes

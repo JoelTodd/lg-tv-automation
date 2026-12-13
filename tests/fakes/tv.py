@@ -39,6 +39,7 @@ class FakeTV:
     signal: bool = True
     picture_mode: str = "expert1"
     motion: dict[str, str] = field(default_factory=lambda: {"expert1": "off", "filmMaker": "off", "hdrFilmMaker": "off"})
+    tone_mapping: dict[str, str] = field(default_factory=lambda: {"expert1": "on", "filmMaker": "on", "hdrFilmMaker": "on"})
     other: dict[str, Any] = field(default_factory=dict)
     # Fault injection
     ignore_picture_paths: set[str] = field(default_factory=set)  # "current-app", "system", "per-input"
@@ -197,13 +198,18 @@ class FakeTV:
                 return {}
             case "settings/getSystemSettings":
                 (key,) = payload["keys"]
-                values = {"pictureMode": self.picture_mode, "truMotionMode": self.motion.get(self.picture_mode, "off")}
+                values = {"pictureMode": self.picture_mode, "truMotionMode": self.motion.get(self.picture_mode, "off"),
+                          "hdrDynamicToneMapping": self.tone_mapping.get(self.picture_mode, "on")}
                 if key not in values:
                     raise KeyError(key)
                 return {"settings": {key: values[key]}}
             case "settings/setSystemSettings":
-                if "system" not in self.ignore_picture_paths:
-                    self._set_picture(payload["settings"]["pictureMode"])
+                settings = payload["settings"]
+                if "pictureMode" in settings and "system" not in self.ignore_picture_paths:
+                    self._set_picture(settings["pictureMode"])
+                if "hdrDynamicToneMapping" in settings:  # Per picture mode, like the C4.
+                    self.tone_mapping[self.picture_mode] = settings["hdrDynamicToneMapping"]
+                    self._notify_soon()
                 return {}
             case "system.notifications/createAlert":
                 alert_id = f"alert-{len(self._alerts) + 1}"

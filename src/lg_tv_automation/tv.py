@@ -89,8 +89,10 @@ class TvController:
 
     async def picture(self, key: str) -> Any:
         params: dict[str, Any] = {"category": "picture", "keys": [key]}
-        if key != "pictureMode":
-            params["current_app"] = True  # Motion settings belong to the active input's mode.
+        if key == "truMotionMode":
+            # Motion settings are read from the active input's mode. hdrDynamicToneMapping is the other way
+            # round: with current_app the C4 answers "no matched result from DB".
+            params["current_app"] = True
         return (await self.client.request("settings/getSystemSettings", params))["settings"][key]
 
     async def wait_for(self, fetch: Callable[[], Awaitable[Any]], wanted: Callable[[Any], bool],
@@ -260,6 +262,16 @@ class TvController:
                     raise
         raise AssertionError("unreachable")
 
+    async def set_tone_mapping(self, value: str) -> bool:
+        """HDR Dynamic Tone Mapping of the active picture mode (stored per mode). Returns whether it wrote."""
+        if await self.picture("hdrDynamicToneMapping") == value:
+            return False
+        await self.client.request("settings/setSystemSettings",
+                                  {"category": "picture", "settings": {"hdrDynamicToneMapping": value}})
+        await self.wait_for(lambda: self.picture("hdrDynamicToneMapping"), lambda v: v == value,
+                            "Tone mapping", timeout=VERIFY_TIMEOUT)
+        return True
+
     # --- Whole profile ----------------------------------------------------
 
     async def apply(self, profile: TvProfile) -> ProfileResult:
@@ -277,17 +289,22 @@ class TvController:
             if profile.tru_motion is not None:
                 await step("TruMotion", lambda: self.set_tru_motion(profile.tru_motion, profile.picture_mode),
                            critical=False)
+            if profile.tone_mapping is not None:
+                await step("Tone mapping", lambda: self.set_tone_mapping(profile.tone_mapping), critical=False)
 
         async def final_check() -> None:
             await self.ensure_input()
             await self.ensure_picture()
             mode = await self.picture("pictureMode")
             motion = await self.picture("truMotionMode") if profile.tru_motion is not None else None
-            if mode != profile.picture_mode or motion != profile.tru_motion:
-                log(f"Picture settings changed to {mode}/{motion} after being applied; repairing once.")
+            tone = await self.picture("hdrDynamicToneMapping") if profile.tone_mapping is not None else None
+            if mode != profile.picture_mode or motion != profile.tru_motion or tone != profile.tone_mapping:
+                log(f"Picture settings changed to {mode}/{motion}/{tone} after being applied; repairing once.")
                 await self.set_picture_mode(profile.picture_mode)
                 if profile.tru_motion is not None:
                     await self.set_tru_motion(profile.tru_motion, profile.picture_mode)
+                if profile.tone_mapping is not None:
+                    await self.set_tone_mapping(profile.tone_mapping)
 
         await self.ensure_input()
         await step("Input classification", lambda: self.classify_input(profile), critical=True)

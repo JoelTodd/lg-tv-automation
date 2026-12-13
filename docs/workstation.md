@@ -48,7 +48,7 @@ Checked on screen with the remote in each state, with the EDID override active:
 | --- | --- | --- | --- | --- | --- |
 | Desktop | Expert (Bright space, daytime) | on | off (not advertised to the PC) | on (input lag *Boost*) | on |
 | SDR movie | FILMMAKER | off | off | off | off |
-| HDR movie | HDR FILMMAKER | off | off | off | off |
+| HDR movie | HDR FILMMAKER (Dynamic Tone Mapping HGIG) | off | off | off | off |
 
 Measured: only the Game Optimizer switch makes the TV renegotiate HDMI
 (signal down ~0.75–3.1 s after the write). KWin sees that as the output and
@@ -67,6 +67,23 @@ Optimizer write and always come back full size (~62 KB, ~0.35 s). The
 websocket occasionally refuses or ignores a connection (once an 8 s hang);
 connecting retries with a 2 s limit per attempt. The HDMI settings menu also
 offers *Dolby Vision PC*, which nothing on Linux can drive yet.
+
+## HDR tone mapping (calibrated 13 Dec 2026)
+
+- KDE HDR calibration with the TV in HDR FILMMAKER + HGIG: peak **980 nits**
+  (970 still faintly visible), paper white **203** (BT.2408). Stored by KWin
+  as `maxPeakBrightnessOverride`/`sdrBrightness` in
+  `~/.config/kwinoutputconfig.json`; the C4's EDID has no luminance values.
+- KWin's HDR infoframe is always PQ with zero mastering/MaxCLL values,
+  whatever mpv sends (read from the connector's `HDR_OUTPUT_METADATA`). So
+  the TV can't tone-map per film: mpv does it once (BT.2390, static, see
+  mpv.conf) and the TV runs HGIG.
+- HDR FILMMAKER had Dynamic Tone Mapping *on* before this (not LG's
+  default), so HDR films were tone-mapped twice. The desktop's Expert mode
+  still has it on; lg-tv-play only sets HDR FILMMAKER.
+- A/B with the test card: 203-nit UI and BT.2020 colours look the same on
+  1,000- and 4,000-nit masters; the 4,000-nit ladder tracks to ~800-1,000
+  nits, then rolls off with smaller but distinct steps.
 
 ## Known issues
 

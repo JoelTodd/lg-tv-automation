@@ -94,11 +94,11 @@ half a 10-bit code of their PQ targets. The charts:
 
 - **How bright**: a nits ladder to the master's peak. HDR10 is a 1,000-nit P3
   master like most films (`--peak 4000|10000` for others), with matching
-  metadata and nothing brighter. mpv measures each frame's peak (99.995th
-  percentile) and tone-maps it to the peak KDE has for the TV (1,000 nits,
-  set in KScreen; the C4's EDID has none). Content above that peak, as on
-  the first version of this card, made mpv compress the whole picture, and
-  every ladder step stayed distinct.
+  metadata and nothing brighter. mpv can measure each frame's peak (99.995th
+  percentile) by default; on the first version of this card, content above
+  the TV's peak made that dynamic mapping compress the whole picture.
+  lg-tv-play now uses a static BT.2390 map instead (see the README), and
+  `--peak 4000` against the default card is the A/B test for it.
 - **How dark**: true black plus near-black steps (0.005–1 nit, or 8-bit codes
   17–32 for SDR).
 - **How spicy**: ramps from white to the native primaries, with marks where

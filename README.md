@@ -24,7 +24,8 @@ LG webOS TV as the only display. See [docs/workstation.md](docs/workstation.md).
    rates already fit 119.88 Hz.
 3. **TV** (webOS API): input classified as *Blu-ray Player* (keeps Low Latency
    off), Game Optimizer/ALLM/VRR/4:4:4 off, *FILMMAKER MODE* or *HDR FILMMAKER
-   MODE*, TruMotion *Cinematic Movement*. Everything readable is verified, and
+   MODE*, TruMotion *Cinematic Movement*, and for HDR, Dynamic Tone Mapping
+   *HGIG* (mpv does the tone mapping; see below). Everything readable is verified, and
    playback doesn't start unless the input and picture mode check out and the
    TV's own screenshot shows a picture.
 4. **Play** with mpv in fullscreen, using [this project's mpv options](src/lg_tv_automation/mpv.conf)
@@ -34,6 +35,14 @@ LG webOS TV as the only display. See [docs/workstation.md](docs/workstation.md).
    remote are kept.
 5. **Restore** the original display mode with HDR off, and the TV's desktop
    profile (*HDMI 1*, Expert picture mode, game features on).
+
+HDR is tone-mapped once, by mpv: a static BT.2390 curve per film, from its
+metadata to the peak set for the TV in KDE's HDR calibration (System Settings →
+Display & Monitor). Everything below the curve's knee keeps the grade exactly
+(203-nit paper white and midtones, and everything on 1,000-nit masters at a
+~1,000-nit peak); only brighter highlights roll off. The TV in HGIG shows what
+it is sent without mapping again. KWin never passes a film's HDR metadata on to
+the TV, so the TV couldn't tone-map per film itself.
 
 In a terminal, a dashboard shows progress, playback position, video format,
 measured refresh rate and a live audio spectrum. mpv's keys work as usual.

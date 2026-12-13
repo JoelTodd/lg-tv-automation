@@ -41,6 +41,7 @@ def test_sdr_movie_prepares_and_restores(sandbox, clips, tmp_path, monkeypatch):
     # Movie profile was applied (Blu-ray classification, filmMaker, Cinematic Movement) ...
     assert ("com.webos.service.eim/setDeviceInfo", {"id": "HDMI_1", "icon": "bluray.png", "label": "Blu-ray Player"}) in tv.requests
     assert tv.motion["filmMaker"] == "cinemaClear"
+    assert set(tv.tone_mapping.values()) == {"on"}  # SDR leaves HDR tone mapping alone.
     # ... and everything was restored. 24 fps fits 119.88 Hz: no mode change, SDR: no HDR toggle.
     desktop_ok(sandbox, tv)
     assert sandbox.kscreen_changes() == []
@@ -58,6 +59,7 @@ def test_hdr_movie_toggles_hdr_and_wcg_in_one_call(sandbox, clips):
         ["output.HDMI-A-3.hdr.disable", "output.HDMI-A-3.wcg.disable"],
     ]
     assert ("settings/setSystemSettings", {"category": "picture", "settings": {"pictureMode": "hdrFilmMaker"}}) in tv.requests
+    assert tv.tone_mapping == {"expert1": "on", "filmMaker": "on", "hdrFilmMaker": "HGIG"}  # Per mode: desktop untouched.
     desktop_ok(sandbox, tv)
 
 
