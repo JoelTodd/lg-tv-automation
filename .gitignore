@@ -1,19 +1,13 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.coverage
-coverage.xml
-htmlcov/
+.ruff_cache/
 .venv/
-.python-version
-dist/
-build/
 *.egg-info/
-.aiopylgtv.sqlite
-lg-tv-debug*.jsonl
-debug*.jsonl
-status.json
-tv-pics-test/
-lg-probe*/
-lg-tv-dashboard*/
-uv.lock
+build/
+dist/
+# Never commit local TV config, pairing keys or screenshots.
+config.toml
+client-key
+*.sqlite
+screenshots/

@@ -2,74 +2,46 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
-import cmath
 import json
-import math
 import shutil
-import struct
 import time
+from contextlib import asynccontextmanager, suppress
+from itertools import pairwise
 
-from .lifecycle import run_cleanup_step
-from .tui import PlaybackUI
+import numpy as np
+
+from .dashboard import PlaybackUI
 
 RATE = 24000
 SIZE = 2048
-HOP = 512  # Overlap windows for ~47 updates/s without losing bass resolution.
+HOP = 512  # Overlapping windows: ~47 updates/s without losing bass resolution.
 BANDS = 24
-EDGES = [round(50 * (10000 / 50) ** (index / BANDS) * SIZE / RATE) for index in range(BANDS + 1)]
-WINDOW = [0.5 - 0.5 * math.cos(2 * math.pi * index / (SIZE - 1)) for index in range(SIZE)]
-REVERSED = [int(f"{index:011b}"[::-1], 2) for index in range(SIZE)]
-TWIDDLES = {size: [cmath.exp(-2j * math.pi * index / size) for index in range(size // 2)]
-            for size in (2 ** power for power in range(1, 12))}
+EDGES = np.round(50 * (10000 / 50) ** (np.arange(BANDS + 1) / BANDS) * SIZE / RATE).astype(int)
+WINDOW = np.hanning(SIZE)
 
 
 def analyse(pcm: bytes) -> list[float]:
-    """Hann-windowed FFT, 24 logarithmic bands, fixed -70..0 dBFS scale."""
-    samples = struct.unpack(f"<{SIZE}h", pcm)
-    values = [complex(samples[index] / 32768 * WINDOW[index]) for index in REVERSED]
-    for size, twiddles in TWIDDLES.items():
-        half = size // 2
-        for start in range(0, SIZE, size):
-            for index, twiddle in enumerate(twiddles):
-                even, odd = values[start + index], values[start + index + half] * twiddle
-                values[start + index], values[start + index + half] = even + odd, even - odd
-    bands = []
-    for low, high in zip(EDGES, EDGES[1:]):
-        amplitude = max(abs(value) for value in values[max(1, low):max(low + 1, high)]) * 4 / SIZE
-        db = 20 * math.log10(max(amplitude, 1e-9))
-        bands.append(min(1, max(0, (db + 70) / 70)))
-    return bands
+    """Hann-windowed FFT, 24 log-spaced bands from 50 Hz to 10 kHz, fixed -70..0 dBFS scale."""
+    samples = np.frombuffer(pcm, dtype="<i2", count=SIZE) / 32768
+    spectrum = np.abs(np.fft.rfft(samples * WINDOW)) * 4 / SIZE
+    peaks = [spectrum[max(1, low):max(low + 1, high)].max() for low, high in pairwise(EDGES)]
+    db = 20 * np.log10(np.maximum(peaks, 1e-9))
+    return np.clip((db + 70) / 70, 0, 1).tolist()
 
 
 @asynccontextmanager
 async def child(*args: str):
-    # Shield spawn so cancellation cannot strand a recorder or discovery child.
-    spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+    proc = await asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-    ))
-    proc = None
+    )
     try:
-        proc = await asyncio.shield(spawn)
         yield proc
     finally:
-        async def stop():
-            process = proc if proc is not None else await spawn
-            if process.returncode is None:
-                try:
-                    process.terminate()
-                except ProcessLookupError:
-                    pass
-                try:
-                    await asyncio.wait_for(process.communicate(), 1)
-                except TimeoutError:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                    await process.communicate()
-        await run_cleanup_step(stop, "Stop audio monitor", timeout=3)
+        if proc.returncode is None:
+            with suppress(ProcessLookupError):
+                proc.kill()
+        await proc.wait()
 
 
 async def audio_target(pid: int) -> tuple[int, str] | None:

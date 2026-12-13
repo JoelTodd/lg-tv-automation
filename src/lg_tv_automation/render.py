@@ -6,7 +6,10 @@ import unicodedata
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .tui import PlaybackUI
+    from .dashboard import PlaybackUI
+
+SETUP_STAGES = ["Reading media", "Connecting", "Preparing display", "Preparing TV"]
+RESTORE_STAGES = ["Restoring display", "Restoring TV", "Disconnecting"]
 
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
@@ -57,9 +60,7 @@ def clock(seconds: float | None) -> str:
 
 
 def lifecycle_stages(ui: PlaybackUI) -> list[str]:
-    return (["Restoring display", "Restoring TV", "Disconnecting TV"]
-            if ui.phase.startswith(("Restoring", "Disconnecting")) else
-            ["Reading media", "Connecting TV / reading display", "Preparing display", "Preparing TV"])
+    return RESTORE_STAGES if ui.phase in RESTORE_STAGES else SETUP_STAGES
 
 
 def spectrum_rows(ui: PlaybackUI, width: int, height: int, now: float) -> list[str]:
@@ -133,8 +134,10 @@ def dashboard(ui: PlaybackUI, width: int, height: int, now: float) -> list[str]:
     refresh = f"{display:.3f} Hz measured" if display else "—"
     if not display and (display := ui.number("display-fps")):
         refresh = f"{display:.3f} Hz reported"
+    if ui.display_note:
+        refresh += " (matched)"
     setup = f"{ui.setup_seconds:.2f}s" if ui.setup_seconds is not None else "—"
-    section = "AUDIO SPECTRUM" if ui.phase == "Playback" else "RESTORING" if ui.phase.startswith(("Restoring", "Disconnecting")) else "PREPARING"
+    section = "AUDIO SPECTRUM" if ui.phase == "Playback" else "RESTORING" if ui.phase in RESTORE_STAGES else "PREPARING"
     rows = ["╭" + "─" * (width - 2) + "╮", row(heading), row(ui.movie.name), row(),
             row(pad(progress, inner - len(remaining)) + remaining), row(bar + "  " + percent), row(), rule(section)]
     rows.extend(row(line) for line in spectrum_rows(ui, inner, height - 17, now))

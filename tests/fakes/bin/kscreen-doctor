@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Simulated kscreen-doctor: `-j` and `output.<name>.<setting>.<value>` against a JSON state file.
+
+State: $FAKE_KSCREEN_STATE (kscreen-doctor -j format). Every invocation is
+appended to "$FAKE_KSCREEN_STATE.log" as one JSON array per line.
+$FAKE_KSCREEN_FAIL=1 makes setting changes fail.
+"""
+
+import json
+import os
+import sys
+
+path = os.environ["FAKE_KSCREEN_STATE"]
+args = sys.argv[1:]
+with open(path + ".log", "a") as log:
+    log.write(json.dumps(args) + "\n")
+with open(path) as handle:
+    state = json.load(handle)
+
+if args == ["-j"]:
+    print(json.dumps(state))
+    sys.exit(0)
+if os.environ.get("FAKE_KSCREEN_FAIL"):
+    print("simulated failure", file=sys.stderr)
+    sys.exit(1)
+
+outputs = {o["name"]: o for o in state["outputs"]}
+for arg in args:
+    _, rest = arg.split(".", 1)
+    name = next(n for n in outputs if rest.startswith(n + "."))
+    setting, value = rest[len(name) + 1:].split(".", 1)
+    output = outputs[name]
+    if setting == "mode":
+        assert any(m["id"] == value for m in output["modes"]), value
+        output["currentModeId"] = value
+    elif setting in ("hdr", "wcg"):
+        output[setting] = value == "enable"
+    elif setting == "vrrpolicy":
+        output["vrrPolicy"] = {"never": 0, "always": 1, "automatic": 2}[value]
+    else:
+        sys.exit(f"unsupported setting {setting}")
+with open(path, "w") as handle:
+    json.dump(state, handle)

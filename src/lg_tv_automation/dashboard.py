@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
-from dataclasses import dataclass
-from datetime import datetime
 import math
 import os
-from pathlib import Path
 import sys
 import termios
 import time
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from .console import log_sink
-from .tui_render import clip, clock, colour_frame, dashboard, plain, shutter, wrap
+from .log import log_sink
+from .render import RESTORE_STAGES, clip, clock, colour_frame, dashboard, plain, shutter, wrap
+
+if TYPE_CHECKING:
+    from .media import MediaInfo
 
 COUNTERS = ("frame-drop-count", "decoder-frame-drop-count", "mistimed-frame-count")
 SPECTRUM_RELEASE = .14  # Seconds: instant attack, ~95% settled after 420 ms.
@@ -40,17 +44,22 @@ def numeric(value: object) -> float | None:
 
 
 class PlaybackUI:
-    def __init__(self, movie: Path):
+    """Session state shown live in the dashboard and summarised on exit."""
+
+    def __init__(self, movie: Path, *, dashboard: bool = True):
         self.stream = sys.stderr
-        self.enabled = self.stream.isatty() and os.environ.get("TERM", "dumb") != "dumb"
+        self.enabled = dashboard and self.stream.isatty() and os.environ.get("TERM", "dumb") != "dumb"
         self.colour = "NO_COLOR" not in os.environ
         self.movie = movie
         self.phase = "Reading media"
         self.started = self.phase_started = time.monotonic()
+        self.phase_times: list[tuple[str, float]] = []
         self.changed_at = self.started
         self.started_at = datetime.now().astimezone().isoformat(timespec="seconds")
         self.setup_seconds: float | None = None
-        self.format: str | None = None
+        self.media: MediaInfo | None = None
+        self.display_note: str | None = None  # e.g. "100 Hz for 25 fps"
+        self.ready_seconds: float | None = None
         self.values: dict[str, object] = {}
         self.last_values: dict[str, object] = {}
         self.telemetry = "Connecting"
@@ -58,7 +67,6 @@ class PlaybackUI:
         self.events: deque[Diagnostic] = deque(maxlen=200)
         self.latest_error: Diagnostic | None = None
         self.omitted_events = 0
-        self.phase_times: list[tuple[str, float]] = []
         self.counter_totals: dict[str, float] = {}
         self._previous_counters: dict[str, float] = {}
         self.spectrum: list[float] = []
@@ -81,16 +89,44 @@ class PlaybackUI:
         self._last_frame: list[str] = []
         self._last_size = None
 
+    @property
+    def format(self) -> str | None:
+        return self.media.format if self.media else None
+
     def set_phase(self, phase: str) -> None:
         now = time.monotonic()
         self.phase_times.append((self.phase, now - self.phase_started))
         self.phase, self.phase_started = phase, now
         self.changed_at = now
+        if phase == "Playback":
+            self.setup_seconds = now - self.started
+        self._say(f"{phase}…")
+
+    def player_event(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "property-change":
+            self.property_change(event)
+        started = kind == "playback-restart" or (
+            kind == "property-change" and event.get("name") == "time-pos" and (numeric(event.get("data")) or 0) > 0)
+        if started and self.ready_seconds is None:
+            self.ready_seconds = time.monotonic() - self.started
+            self._say(f"Playing {self.ready_seconds:.2f}s after launch.")
+        elif kind == "end-file":
+            self.end_reason = str(event.get("reason", "unknown"))
+            if event.get("error"):
+                self.notice(f"Player error: {event['error']}")
+
+    def _say(self, message: str) -> None:
+        """Plain-mode progress line (not a diagnostic)."""
+        if not self.enabled:
+            print(f"[lg-tv-play] {message}", file=self.stream, flush=True)
 
     def notice(self, message: str) -> None:
+        """Record a diagnostic; in plain mode also print it immediately."""
         message = plain(message).strip()[:2000]
         if not message:
             return
+        self._say(message)
         if not self.messages or self.messages[-1] != message:
             self.messages.append(message)
         if self.events and self.events[-1].message == message:
@@ -279,18 +315,22 @@ class PlaybackUI:
         rows += [f"  Exit: {result if result is not None else 'unknown'}{player}{reason}",
                  f"  Started: {self.started_at.replace('T', ' ')}"]
         phases = [*self.phase_times, (self.phase, now - self.phase_started)]
-        restoring = sum(seconds for phase, seconds in phases if phase.startswith(("Restoring", "Disconnecting")))
+        restoring = sum(seconds for phase, seconds in phases if phase in RESTORE_STAGES)
         playback = sum(seconds for phase, seconds in phases if phase == "Playback")
-        setup = sum(seconds for phase, seconds in phases if phase != "Playback" and not phase.startswith(("Restoring", "Disconnecting")))
+        setup = sum(seconds for phase, seconds in phases if phase != "Playback" and phase not in RESTORE_STAGES)
         rows += ["", "  TIMING", f"    Setup       {duration(setup):>10}",
                  f"    Playback    {duration(playback):>10}", f"    Restore     {duration(restoring):>10}",
                  f"    Total       {duration(now - self.started):>10}"]
+        if self.ready_seconds is not None:
+            rows.insert(-3, f"    First frame {duration(self.ready_seconds):>10}")
         w, h, fps = (number(name) for name in ("video-params/w", "video-params/h", "container-fps"))
         media = [f"{w:g} × {h:g}"] if w and h else []
         if fps:
             media.append(f"{fps:.3f} fps")
         if self.format:
             media.append(self.format)
+        if self.display_note:
+            media.append(self.display_note)
         rows += ["", "  MEDIA"]
         if media:
             rows.append("    " + " · ".join(media))
@@ -340,8 +380,8 @@ class PlaybackUI:
             except OSError:
                 self.enabled = False
             else:
-                self._token = log_sink.set(self.notice)
                 self._task = asyncio.create_task(self._refresh())
+        self._token = log_sink.set(self.notice)
         return self
 
     async def __aexit__(self, exc_type, exc, _tb) -> None:

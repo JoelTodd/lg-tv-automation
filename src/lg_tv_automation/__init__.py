@@ -1,9 +1,3 @@
-"""LG TV playback automation package.
+"""Play movies on an LG webOS TV from Fedora KDE with the right display and TV settings."""
 
-The package is intentionally small and self-contained so it can be dropped back
-into a fresh Codex session and reasoned about quickly.
-"""
-
-__all__ = ["__version__"]
-
-__version__ = "0.1.0"
+__version__ = "0.2.0"

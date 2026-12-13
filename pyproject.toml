@@ -4,24 +4,37 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lg-tv-automation"
-version = "0.1.0"
-description = "Fedora KDE + NVIDIA + LG webOS playback automation for mpv."
+version = "0.2.0"
+description = "Play movies on an LG webOS TV from Fedora KDE with the right display and TV picture settings."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-  "bscpylgtv>=0.5.1,<0.6",
-  "Pillow>=12,<13",
+  "websockets>=15",
+  "numpy>=2",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest>=8", "pytest-xdist", "ruff"]
 
 [project.scripts]
-lg-tv-play = "lg_tv_automation.cli.play:main"
+lg-tv-play = "lg_tv_automation.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools.package-data]
+lg_tv_automation = ["mpv.conf", "webos_manifest.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -n auto"
+markers = ["e2e: runs real mpv/ffmpeg against the simulated TV and display"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "RUF"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "ASYNC109", "B905", "RUF005"]
