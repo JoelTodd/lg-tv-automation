@@ -175,9 +175,14 @@ def test_edid_override_check(tmp_path):
     arg = "quiet drm.edid_firmware={}"
     assert check_edid_override(OUTPUT, "quiet", drm, firmware) is None
     stale = check_edid_override(OUTPUT, arg.format("HDMI-A-1:edid/tv.bin"), drm, firmware)
-    assert stale.status == "fail" and "HDMI-A-1" in stale.detail and "HDMI-A-3:edid/tv.bin" in stale.fix
+    assert stale.status == "fail" and "HDMI-A-1" in stale.detail and "edid-override.sh" in stale.fix
     assert check_edid_override(OUTPUT, arg.format("HDMI-A-3:edid/tv.bin"), drm, firmware).status == "ok"
     assert check_edid_override(OUTPUT, arg.format("edid/tv.bin"), drm, firmware).status == "ok"
+    both = arg.format("HDMI-A-1:edid/tv.bin,HDMI-A-3:edid/tv.bin")
+    assert check_edid_override(OUTPUT, both, drm, firmware).status == "ok"
+    fake_drm(tmp_path / "drm", {"card1-HDMI-A-1": ("disconnected", b"")})
+    assert check_edid_override(OUTPUT, arg.format("HDMI-A-3:edid/tv.bin"), drm, firmware).status == "warn"
+    assert check_edid_override(OUTPUT, both, drm, firmware).status == "ok"
     (firmware / "edid/tv.bin").write_bytes(b"different")
     assert check_edid_override(OUTPUT, arg.format("HDMI-A-3:edid/tv.bin"), drm, firmware).status == "fail"
 

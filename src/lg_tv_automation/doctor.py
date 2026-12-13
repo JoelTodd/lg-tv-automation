@@ -72,6 +72,9 @@ def check_display(config: Config) -> tuple[Check, Output | None]:
     return Check("ok", "Display", detail), output
 
 
+FIX_EDID = "sudo bash scripts/edid-override.sh (in the lg-tv-automation repo), then reboot"
+
+
 def check_edid_override(output: Output | None, cmdline: str | None = None,
                         drm: Path = Path("/sys/class/drm"), firmware: Path = Path("/usr/lib/firmware")) -> Check | None:
     """If the kernel has an EDID override, confirm it applies to the TV's connector."""
@@ -83,12 +86,9 @@ def check_edid_override(output: Output | None, cmdline: str | None = None,
     entries = dict((item.split(":", 1) if ":" in item else ("*", item)) for item in args[-1].split(","))
     blob = entries.get(output.name) or entries.get("*")
     if blob is None:
-        others = ", ".join(sorted(entries))
-        old, new = args[-1], f"{output.name}:{next(iter(entries.values()))}"
         return Check("fail", "EDID override",
-                     f"drm.edid_firmware targets {others}, but the TV is {output.name}: the override is not applied",
-                     f"sudo grubby --update-kernel=ALL --remove-args='drm.edid_firmware={old}' "
-                     f"--args='drm.edid_firmware={new}' && reboot")
+                     f"drm.edid_firmware targets {', '.join(sorted(entries))}, but the TV is {output.name} "
+                     "this boot: the override is not applied", FIX_EDID)
     live = next(drm.glob(f"card*-{output.name}/edid"), None)
     try:
         applied = live is not None and live.read_bytes() == (firmware / blob).read_bytes()
@@ -96,7 +96,12 @@ def check_edid_override(output: Output | None, cmdline: str | None = None,
         return Check("fail", "EDID override", f"cannot compare {blob} with the live EDID: {err}")
     if not applied:
         return Check("fail", "EDID override", f"{blob} is configured for {output.name} but the live EDID differs",
-                     "Check that the firmware file is in the initramfs (dracut -f) and reboot")
+                     FIX_EDID)
+    gpus = len({path.name.split("-")[0] for path in drm.glob("card*-*")})
+    if gpus > 1 and "*" not in entries and len(entries) == 1:
+        return Check("warn", "EDID override",
+                     f"{blob} active on {output.name}, but with {gpus} GPUs the connector name can change "
+                     "between boots", FIX_EDID)
     return Check("ok", "EDID override", f"{blob} active on {output.name}")
 
 
