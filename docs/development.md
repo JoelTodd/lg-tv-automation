@@ -90,10 +90,15 @@ very wide-gamut teal robot, works through a checklist and points at each chart
 in turn, then flattens a bug. Every colour is specified in nits in a named
 gamut and encoded for the format before drawing, and `zscale` only converts
 RGB to YCbCr, so the code values are exact: decoded HDR10 patches land within
-half a 10-bit code of their PQ targets from 0 to 10,000 nits. The charts:
+half a 10-bit code of their PQ targets. The charts:
 
-- **How bright**: a nits ladder to the format's peak (10,000 for HDR10). The
-  HDR10 metadata says 1,000-nit P3 master, MaxCLL 1000, like most films.
+- **How bright**: a nits ladder to the master's peak. HDR10 is a 1,000-nit P3
+  master like most films (`--peak 4000|10000` for others), with matching
+  metadata and nothing brighter. mpv measures each frame's peak (99.995th
+  percentile) and tone-maps it to the peak KDE has for the TV (1,000 nits,
+  set in KScreen; the C4's EDID has none). Content above that peak, as on
+  the first version of this card, made mpv compress the whole picture, and
+  every ladder step stayed distinct.
 - **How dark**: true black plus near-black steps (0.005–1 nit, or 8-bit codes
   17–32 for SDR).
 - **How spicy**: ramps from white to the native primaries, with marks where

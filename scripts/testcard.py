@@ -12,9 +12,10 @@ the project venv. Needs ffmpeg with libx264, libx265 and zscale.
 
 Every colour is given in display light (nits, in a named gamut) and encoded for the
 format before drawing, so each format is used to its limits: SDR up to 100 % of
-BT.709, HDR10 the whole PQ range to 10,000 nits in BT.2020, HLG to 1,000 nits.
-The HDR10 metadata describes a 1,000-nit P3 master like most films; brighter
-patches show how the TV handles highlights beyond that.
+BT.709, HDR10 and HLG in BT.2020 up to their peak. HDR10 is a 1,000-nit P3 master
+like most films (--peak 4000 or 10000 for brighter ones), and nothing on it is
+brighter than its metadata says. Brighter content would make mpv, which tone-maps
+to the peak KDE has for the TV, compress the whole picture.
 
 What to look at (the checklist ticks them off in this order):
   Blacks      HOW DARK: the first patch is true black, the rest barely visible.
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import dataclasses
 import itertools
 import math
 import multiprocessing
@@ -130,9 +132,10 @@ class Format:
 
 FORMATS = {
     "sdr": Format("sdr", "SDR · BT.709 · 8-bit", "709", 100, 100, 8),
-    "hdr": Format("hdr", "HDR10 · PQ · BT.2020 · 10-bit", "2020", 203, 10000, 10),
+    "hdr": Format("hdr", "HDR10 · PQ · BT.2020 · 10-bit", "2020", 203, 1000, 10),  # --peak changes the peak.
     "hlg": Format("hlg", "HLG · BT.2020 · 10-bit", "2020", 203, 1000, 10),
 }
+LADDER = (100, 203, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 3000, 4000, 6000, 10000)
 SPICY = {"RED": (1, 0, 0), "GREEN": (0, 1, 0), "BLUE": (0, 0, 1),
          "CYAN": (0, 1, 1), "MAGENTA": (1, 0, 1), "YELLOW": (1, 1, 0)}
 
@@ -335,7 +338,8 @@ class Card:
 
         text(ctx, "TEST CARD", 40, 14, 46, self.white, weight=Pango.Weight.HEAVY)
         text(ctx, "a very serious test card for a very silly TV", 330, 36, 20, self.dim, italic=True)
-        badge = f"{f.title} · {float(self.fps):.3f} fps".replace(".000 fps", " fps")
+        master = f" · {f.peak:,.0f}-nit master" if f.key == "hdr" else ""
+        badge = f"{f.title}{master} · {float(self.fps):.3f} fps".replace(".000 fps", " fps")
         bw, _ = text(ctx, badge, 0, 0, 20, self.white, measure=True)
         rounded(ctx, 1880 - bw - 28, 16, bw + 28, 34, 17)
         ctx.set_source_rgb(*f.c(0.35, 0.2, 1.0, 25))
@@ -373,7 +377,8 @@ class Card:
     def _chart_ladder(self, ctx, x, y, w, h):
         f = self.f
         if f.key == "hdr":
-            levels, unit = (100, 203, 400, 600, 800, 1000, 1500, 2000, 4000, 10000), "nits"
+            steps = [n for n in LADDER if n <= f.peak]
+            levels, unit = tuple(steps[round(i * (len(steps) - 1) / 9)] for i in range(10)), "nits"
             hint = "patches merge where the TV runs out of light"
         elif f.key == "hlg":
             levels, unit = (50, 100, 203, 300, 400, 500, 600, 700, 800, 1000), "nits"
@@ -438,7 +443,8 @@ class Card:
         dark = 20  # nits: the shadow ramp's top (20 % of SDR white)
         self._title(ctx, x, y, w, "ANY STAIRCASES?", f"smooth, no steps ({f.bits}-bit)")
         x0, x1 = x + 130, x + w - 16
-        rows = [("FULL RANGE", lambda u: (u, u, u)),
+        top = f.grey(f.peak)[0]  # Up to the master's peak: brighter would make mpv compress everything.
+        rows = [("FULL RANGE", lambda u: (u * top,) * 3),
                 ("SHADOWS", lambda u: f.grey(dark * u ** 2.2)),
                 ("HUES", lambda u: f.c(*hue(u)))]
         for i, (label, fn) in enumerate(rows):
@@ -1063,14 +1069,14 @@ def write_wav(path: Path, fps: Fraction) -> None:
 
 # --- Encoding ------------------------------------------------------------------------
 
-MASTER = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)"
+MASTER = "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L({peak}0000,50)"  # P3 D65, nits x 10^4
 ENCODERS = {
     "sdr": ["-c:v", "libx264", "-preset", "slow", "-crf", "12", "-pix_fmt", "yuv420p", "-color_primaries", "bt709",
             "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"],
     "hdr": ["-c:v", "libx265", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p10le", "-color_primaries",
             "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc", "-color_range", "tv", "-x265-params",
             "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:hdr10=1"
-            f":master-display={MASTER}:max-cll=1000,180"],
+            ":master-display={master}:max-cll={peak},180"],
     "hlg": ["-c:v", "libx265", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p10le", "-color_primaries",
             "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-color_range", "tv", "-x265-params",
             "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc:range=limited"],
@@ -1094,8 +1100,10 @@ def encode_segment(job):
     key, width, height, fps, first, last, path = job
     fmt = FORMATS[key]
     card = Card(fmt, width, height, fps)
+    peak = round(fmt.peak)
+    encoder = [a.replace("{master}", MASTER.format(peak=peak)).replace("{peak}", str(peak)) for a in ENCODERS[key]]
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", *raw_input(width, height, fps), *to_yuv(fmt),
-                             *ENCODERS[key], str(path)], stdin=subprocess.PIPE)
+                             *encoder, str(path)], stdin=subprocess.PIPE)
     try:
         for n in range(first, last):
             proc.stdin.write(card.render(n))
@@ -1162,6 +1170,8 @@ def main() -> int:
     parser.add_argument("format", nargs="?", choices=list(FORMATS))
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--fps", type=Fraction, default=Fraction(24000, 1001))
+    parser.add_argument("--peak", type=int, choices=(1000, 4000, 10000), default=1000,
+                        help="HDR10 only: the master's peak in nits (content and metadata)")
     parser.add_argument("--size", default="3840x2160")
     parser.add_argument("--still", type=float, metavar="SECONDS", help="render one frame to a PNG")
     parser.add_argument("--jobs", type=int, default=4, help="parallel render/encode segments")
@@ -1173,6 +1183,7 @@ def main() -> int:
     if not args.format or not args.output:
         parser.error("give a format and --output")
     width, height = (int(v) for v in args.size.split("x"))
+    FORMATS["hdr"] = dataclasses.replace(FORMATS["hdr"], peak=args.peak)  # Forked workers inherit it.
     if args.still is not None:
         still(args.format, args.fps, width, height, args.still, args.output)
     else:
