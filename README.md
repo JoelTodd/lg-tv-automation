@@ -42,7 +42,8 @@ Display & Monitor). Everything below the curve's knee keeps the grade exactly
 (203-nit paper white and midtones, and everything on 1,000-nit masters at a
 ~1,000-nit peak); only brighter highlights roll off. The TV in HGIG shows what
 it is sent without mapping again. KWin never passes a film's HDR metadata on to
-the TV, so the TV couldn't tone-map per film itself.
+the TV, so the TV couldn't tone-map per film itself. Colours go out untouched
+(BT.2020) and the TV maps them to its panel; the TV's EDID claims only BT.709.
 
 In a terminal, a dashboard shows progress, playback position, video format,
 measured refresh rate and a live audio spectrum. mpv's keys work as usual.

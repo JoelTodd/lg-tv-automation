@@ -81,6 +81,11 @@ offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 - HDR FILMMAKER had Dynamic Tone Mapping *on* before this (not LG's
   default), so HDR films were tone-mapped twice. The desktop's Expert mode
   still has it on; lg-tv-play only sets HDR FILMMAKER.
+- The C4's EDID advertises BT.709 primaries, which KWin passes to mpv as
+  the HDR target gamut; mpv squeezed HDR films into BT.709 (its gamut
+  warning on the test card starts at the 709 marks). mpv.conf sets
+  `target-gamut=bt.2020`, so the TV maps colours to its ~P3 panel itself:
+  ramps then saturate visibly further (13 Dec 2026).
 - A/B with the test card: 203-nit UI and BT.2020 colours look the same on
   1,000- and 4,000-nit masters; the 4,000-nit ladder tracks to ~800-1,000
   nits, then rolls off with smaller but distinct steps.
