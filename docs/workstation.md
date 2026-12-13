@@ -70,12 +70,17 @@ offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 
 ## Known issues
 
-- **HDMI No Signal after transitions.** Twice (Oct 2026) the TV lost the
-  signal while KScreen still showed the output as connected; unplugging and
-  replugging HDMI recovered it. The cause is unknown and one incident happened
-  without any writes. lg-tv-play measures the picture with a screenshot and
-  won't start playback without one (also if the TV claims a signal); the
-  doctor reports it too. Not reproduced since.
+- **HDMI No Signal after a long screen-off.** Reproduced 13 Dec 2026: after
+  KDE turned the screen off (`kscreen-doctor --dpms off`) for 7 minutes, waking
+  brought the picture back for ~19 s, then the TV lost the signal and the HDMI
+  audio sink while KWin still listed the output as connected. Only replugging
+  HDMI recovered it. Blanks of 5 s and 25 s woke cleanly. KDE's default
+  "turn off screen" (about 10 min idle on AC, assumed, not checked) set this
+  up during normal idle (12:53 that day); the October incidents looked the
+  same. lg-tv-play won't start playback without a measured picture, and the
+  doctor reports it, but neither prevents it. Untested ideas: turning the
+  TV's panel off over webOS instead of DPMS, or a software recovery (DPMS
+  cycle, input switch, mode change).
 - **Hidden switches can't be read back.** Game Optimizer, ALLM, VRR and 4:4:4
   writes are acknowledged but not readable; see the table above for the last
   visual check. Re-check with `scripts/movie-state.py` and the remote after a
