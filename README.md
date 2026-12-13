@@ -25,9 +25,13 @@ LG webOS TV as the only display. See [docs/workstation.md](docs/workstation.md).
 3. **TV** (webOS API): input classified as *Blu-ray Player* (keeps Low Latency
    off), Game Optimizer/ALLM/VRR/4:4:4 off, *FILMMAKER MODE* or *HDR FILMMAKER
    MODE*, TruMotion *Cinematic Movement*. Everything readable is verified, and
-   playback doesn't start unless the input, picture mode and HDMI signal check out.
+   playback doesn't start unless the input and picture mode check out and the
+   TV's own screenshot shows a picture.
 4. **Play** with mpv in fullscreen, using [this project's mpv options](src/lg_tv_automation/mpv.conf)
-   on top of `~/.config/mpv/mpv.conf`.
+   on top of `~/.config/mpv/mpv.conf`. Meanwhile a guard watches the TV: if
+   the picture drops out, playback pauses until it's back, and picture
+   settings the TV changes by itself are put back. Changes you make with the
+   remote are kept.
 5. **Restore** the original display mode with HDR off, and the TV's desktop
    profile (*HDMI 1*, Expert picture mode, game features on).
 
@@ -36,7 +40,7 @@ measured refresh rate and a live audio spectrum. mpv's keys work as usual.
 Afterwards a report with timings and any warnings stays in the scrollback.
 Without a terminal (or with `TERM=dumb`), plain log lines are printed instead.
 
-Ctrl-C or SIGTERM stops playback and restores the desktop; restoration itself
+Ctrl-C, SIGTERM or closing the terminal stops playback and restores the desktop; restoration itself
 can't be interrupted. If the process is killed outright, the next run or
 `lg-tv-play --restore` puts back the original display mode, which is saved in
 `$XDG_RUNTIME_DIR`. Only one session can control the TV at a time.

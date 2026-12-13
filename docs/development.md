@@ -16,7 +16,8 @@ Lint with `.venv/bin/ruff check .` (configured in `pyproject.toml`).
 
 ## Test suite
 
-`pytest` runs in parallel (`-n auto` via pytest-xdist). Every test gets its own
+`pytest` runs in parallel (`-n auto --dist worksteal` via pytest-xdist;
+work stealing keeps the few ~1.5 s tests from landing last). Every test gets its own
 sandbox: temporary XDG directories, a config pointing at a fresh simulated TV,
 and fake tools first on `PATH`. Nothing reads or writes the real config, TV or
 display. Useful variations:
@@ -36,21 +37,28 @@ What's real and what's simulated:
   alert/Luna mechanism, the pointer socket and screenshots. It records every
   request and has switches for the failure modes seen on the real TV:
   `ignore_picture_paths`, `drift_to`, `fail_uris`, `silent_uris`, signal loss.
-  Like the real C4, it remembers a picture mode per 4:4:4 Pass Through state.
-  With `renegotiation=(delay, duration)` it drops the signal when Game
-  Optimizer changes and undoes picture writes made during the drop; `on_drop`
-  can make the fake KScreen forget settings at that moment.
+  Like the real C4, it remembers a picture mode per 4:4:4 Pass Through state,
+  pushes setting changes to subscribers but never input status, and serves
+  real JPEG screenshots (black while there is no picture). With
+  `renegotiation=(delay, duration)` it blacks out at once when Game Optimizer
+  changes, drops the signal flag after `delay`, and undoes picture writes
+  made during the drop; `on_drop` can make the fake KScreen forget settings
+  at that moment. `picture=False` is a signal without a picture. For guard
+  tests, `hiccup()` and `change()` act mid-film; `on_subscribe` says when the
+  guard has started watching, so they can be timed from that instead of the
+  clock.
   `ThreadedTV` runs it in a thread for subprocess tests.
 - **KScreen**: [`tests/fakes/bin/kscreen-doctor`](../tests/fakes/bin/kscreen-doctor)
   reads and writes a JSON state file and logs each call.
 - **mpv**: [`tests/fakes/mpv-bin/mpv`](../tests/fakes/mpv-bin/mpv) serves JSON
-  IPC and exits like mpv, with configurable duration, exit status and
-  SIGTERM-ignoring. The `e2e` tests use **real mpv** with null outputs.
+  IPC and exits like mpv, with configurable duration, exit status,
+  SIGTERM-ignoring and a shutdown hang; it answers pause get/set and can log
+  them (`FAKE_MPV_COMMANDS`). The `e2e` tests use **real mpv** with null outputs.
 - **Terminal**: `run_in_terminal` in `test_cli.py` runs the command on a
   pseudo-terminal, so the dashboard, alternate screen, PTY relay and report
   are covered.
 
-Tests shorten the TV verify/signal timeouts through `monkeypatch` in
+Tests shorten the TV verify/signal/retry timeouts and the guard's intervals through `monkeypatch` in
 `conftest.py`. The real values only matter on real hardware.
 
 To add a scenario, use `conftest.play()` for an in-process session, or
@@ -73,10 +81,10 @@ real command, prints time-to-first-frame and total time per clip, then runs
 `--doctor`. Clips are cached in `~/.cache/lg-tv-automation/clips/`. Run single
 clips with e.g. `scripts/live-check.py hdr`.
 
-Expected on this workstation (Dec 2026): first frame 4.3–4.6 s, about 12.3 s
+Expected on this workstation (Dec 2026): first frame 4.7–4.8 s, about 13 s
 in total for a 4 s clip. About 3.2 s of the first frame is the TV's HDMI
-renegotiation and 0.65 s is mpv's start (half of that is NVIDIA Vulkan device
-creation).
+renegotiation, ~0.35 s the screenshot confirming the picture, and 0.65 s
+mpv's start (half of that is NVIDIA Vulkan device creation).
 
 ## Trace
 

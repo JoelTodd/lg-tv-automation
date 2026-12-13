@@ -40,13 +40,13 @@ With the override active, KScreen reports no VRR policy. Without it, it
 reports `vrrPolicy` (set to *never*), and lg-tv-play sets VRR to *never* for
 movies either way.
 
-## TV behaviour (firmware 23.30, verified Dec 2026)
+## TV behaviour (firmware 23.30, verified 13 Dec 2026)
 
-Checked on screen with the remote in each state:
+Checked on screen with the remote in each state, with the EDID override active:
 
 | State | Picture | Game Optimiser | VRR | Low Latency | 4:4:4 Pass Through |
 | --- | --- | --- | --- | --- | --- |
-| Desktop | Expert (Bright space, daytime) | on | on | on (input lag *Boost*) | on |
+| Desktop | Expert (Bright space, daytime) | on | off (not advertised to the PC) | on (input lag *Boost*) | on |
 | SDR movie | FILMMAKER | off | off | off | off |
 | HDR movie | HDR FILMMAKER | off | off | off | off |
 
@@ -54,8 +54,18 @@ Measured: only the Game Optimizer switch makes the TV renegotiate HDMI
 (signal down ~0.75–3.1 s after the write). KWin sees that as the output and
 HDMI audio sink unplugging for ~1.2 s, and keeps the mode/HDR settings when it
 comes back. 4:4:4 Pass Through switches the TV between two remembered picture
-modes. The SSAP system picture-mode write applies in ~0.1 s; the Luna
-current-app and per-input writes often don't take. The HDMI settings menu also
+modes (it also remembers per dynamic range, and reset TruMotion when 4:4:4
+changed mid-film). The SSAP system picture-mode write applies in ~0.1 s; the
+Luna current-app and per-input writes often don't take.
+
+The settings API reads a database, not the screen (see
+[architecture](architecture.md#what-the-tv-reports-vs-what-it-shows)):
+during a renegotiation it reports intermediate picture modes, its signal flag
+lags the screen by ~0.7 s and is never pushed to subscribers, and the hidden
+switches can't be read at all. Screenshots go black within 0.1 s of a Game
+Optimizer write and always come back full size (~62 KB, ~0.35 s). The
+websocket occasionally refuses or ignores a connection (once an 8 s hang);
+connecting retries with a 2 s limit per attempt. The HDMI settings menu also
 offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 
 ## Known issues
@@ -63,8 +73,9 @@ offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 - **HDMI No Signal after transitions.** Twice (Oct 2026) the TV lost the
   signal while KScreen still showed the output as connected; unplugging and
   replugging HDMI recovered it. The cause is unknown and one incident happened
-  without any writes. lg-tv-play checks `hdmiSignalExist` and won't start
-  playback without a signal.
+  without any writes. lg-tv-play measures the picture with a screenshot and
+  won't start playback without one (also if the TV claims a signal); the
+  doctor reports it too. Not reproduced since.
 - **Hidden switches can't be read back.** Game Optimizer, ALLM, VRR and 4:4:4
   writes are acknowledged but not readable; see the table above for the last
   visual check. Re-check with `scripts/movie-state.py` and the remote after a

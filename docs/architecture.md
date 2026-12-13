@@ -71,7 +71,22 @@ touched when the output reports a policy.
 ## TV profile sequence (tv.py)
 
 Each step follows from behaviour measured on the real TV (C4, firmware 23.30,
-Dec 2026; `scripts/trace.py` shows the timings):
+Dec 2026; `scripts/trace.py` shows the timings).
+
+### What the TV reports vs what it shows
+
+The settings API reads the TV's settings *database*, not the screen. During
+an HDMI renegotiation that database flips through intermediate values (e.g.
+the SDR picture mode while the HDR signal is absent) before the TV loads the
+mode it remembers. `hdmiSignalExist` lags the screen by ~0.7 s, and once
+(Oct 2026) the TV showed *No Signal* while reporting a signal. So the
+"is a picture on screen" question is answered by measurement: the TV's own
+screenshot (`tv/executeOneShot`), decoded small by ffmpeg. No picture measured
+0.1 mean / 3.1 spread (0-255 grey); a desktop 24 / 25. The screenshot is
+taken before the picture-mode processing, so it can't tell Expert from
+FILMMAKER; it only tells a picture from none. A screenshot takes ~0.15 s
+when black and ~0.35-0.45 s with a picture, at any requested size. If
+screenshots fail, the signal flag is used alone, with one log line.
 
 1. **Bring HDMI 1 to the front** if another app is showing.
 2. **Classify the input** (label + icon). This decides LG's processing path. As
@@ -88,8 +103,10 @@ Dec 2026; `scripts/trace.py` shows the timings):
      for that state (FILMMAKER for off, Expert for on), overriding earlier
      picture writes.
 
-   So the step then watches for the drop for `[tv] settle` seconds (1.5 by
-   default) and, if it comes, waits for the signal to return.
+   So the step then watches for the blackout for `[tv] settle` seconds (1.0
+   by default). Screenshots go black ~0.1 s after the write, so they detect
+   it; the end is polled on the cheap signal flag and confirmed by one
+   screenshot.
 4. **Picture mode**, if it still differs (usually the remembered mode is
    already right). The SSAP system-settings write verifies in ~0.1 s. The
    Luna current-app and per-input writes are fallbacks: on this firmware they
@@ -97,9 +114,10 @@ Dec 2026; `scripts/trace.py` shows the timings):
    when it returns, which is why this comes after step 3's wait. Failure is a
    warning here; step 6 decides.
 5. **TruMotion** (movies only): current app, then per-mode category, verified.
-6. **Final check**: HDMI 1 in front, `hdmiSignalExist` true (or back within
-   6 s), and picture mode/TruMotion still right. A mismatch is repaired once.
-   Persistent failure is critical.
+6. **Final check**: HDMI 1 in front, a signal and a measured picture (or
+   both back within 6 s; a picture seen in the last 3 s counts), and picture
+   mode/TruMotion still right. A mismatch is repaired once. A signal without
+   a picture, or any persistent failure, is critical.
 
 The flags are written once. Re-sending them after picture writes changes
 nothing (no renegotiation follows), so picture writes don't reset them.
@@ -111,6 +129,24 @@ found*. Starting mpv paused during the renegotiation was tried and does this.
 
 Critical failures stop playback before mpv starts and trigger restoration.
 Warnings are logged and playback continues.
+
+## Playback guard (guard.py)
+
+During playback the TV can still change things on its own: a mid-film HDMI
+hiccup blacks out the screen, and on return the TV may load a remembered
+picture mode or reset TruMotion (seen with 4:4:4 changes). The guard:
+
+- polls `hdmiSignalExist` every 0.5 s (the TV never pushes signal changes),
+  and subscribes to `pictureMode` and TruMotion pushes as a prompt to look;
+- judges only once the TV has been quiet for 1.5 s, because pushed values
+  flip through intermediate states during a renegotiation;
+- on a blackout, pauses mpv (unless you had paused it), waits for a measured
+  picture, puts back any setting the TV changed, and resumes;
+- on a setting change with a steady picture (confirmed by a screenshot),
+  assumes you used the remote and keeps your choice.
+
+It is best effort: its failures are logged and never stop playback, and it
+reconnects if the TV connection drops. It stops before restoration begins.
 
 ### The Luna alert trick (webos.py)
 
@@ -129,6 +165,10 @@ The JSON IPC observer feeds the dashboard and detects the first frame
 stdout/stderr go to a private PTY that we read. Its messages become
 diagnostics instead of overwriting the screen, while its stdin stays the real
 terminal so its keys work.
+
+If mpv hasn't exited 5 s after playback ends (or its IPC connection closes),
+it is stopped: GPU-driver shutdown deadlocks must not leave the TV in the
+movie profile. A film that played to its end still counts as played.
 
 The spectrum finds mpv's own PipeWire/Pulse stream by PID (`pactl`). It
 records only that stream from its sink's monitor (`parec --monitor-stream`),
