@@ -152,3 +152,30 @@ def test_relabel_failure_is_critical(sandbox):
     tv = FakeTV(fail_uris={"com.webos.service.eim/setDeviceInfo"})
     result = run(tv, lambda c: c.apply(CONFIG.movie_profile(hdr=False)))
     assert any(e.startswith("Input classification failed") for e in result.errors)
+
+
+def test_connect_retries_a_tv_that_refuses_for_a_moment(sandbox, monkeypatch):
+    monkeypatch.setattr("lg_tv_automation.webos.CONNECT_RETRY_DELAY", .1)
+
+    async def main():
+        tv = FakeTV()
+        await tv.start()
+        port = tv.port
+        await tv.stop()  # Refusing connections...
+        client = WebOSClient("127.0.0.1", client_key_path(), port=port, tls=False)
+        with pytest.raises(WebOSError, match="ConnectionRefusedError"):
+            await client.connect(attempts=1)
+        later = FakeTV()
+
+        async def come_back():
+            await asyncio.sleep(.05)
+            await later.start(port)
+
+        restart = asyncio.create_task(come_back())
+        await client.connect()  # ...then accepting them again.
+        assert await client.current_app() == "com.webos.app.hdmi1"
+        await client.close()
+        await restart
+        await later.stop()
+
+    asyncio.run(main())

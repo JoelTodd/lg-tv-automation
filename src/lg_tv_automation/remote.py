@@ -19,47 +19,20 @@ import argparse
 import asyncio
 import json
 import math
-import ssl
 import time
-import urllib.parse
-import urllib.request
 from pathlib import Path
 
 from .config import client_key_path, load_config, state_dir
 from .session import session_lock
 from .tv import TvController
-from .webos import WebOSClient
+from .webos import IMAGE_TYPES, WebOSClient
 
 BUTTONS = ("UP", "DOWN", "LEFT", "RIGHT", "ENTER", "BACK", "MENU", "QMENU", "ADVANCE_SETTING")
 APPS = ("com.webos.app.gameoptimizer", *(f"com.webos.app.hdmi{i}" for i in range(1, 5)))
-MAX_IMAGE_BYTES = 16 * 1024 * 1024
-IMAGE_TYPES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG\r\n\x1a\n": ".png"}
 
 
-def download_image(uri: str, destination: Path, tv_host: str) -> Path:
-    """Fetch the TV's screenshot unchanged; only from the configured TV, never via redirects."""
-    parsed = urllib.parse.urlparse(uri)
-    if parsed.scheme not in {"http", "https"} or parsed.hostname != tv_host or parsed.username or parsed.password:
-        raise RuntimeError("Screenshot URL is not hosted by the configured TV.")
-
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *_args):
-            raise RuntimeError("Unexpected screenshot redirect.")
-
-    context = ssl.create_default_context()
-    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # TV's self-signed certificate.
-    opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=context))
-    deadline, chunks, total = time.monotonic() + 5, [], 0
-    with opener.open(uri, timeout=3) as response:
-        while chunk := response.read1(65536):
-            total += len(chunk)
-            if total > MAX_IMAGE_BYTES or time.monotonic() > deadline:
-                raise RuntimeError("TV screenshot is too large or too slow.")
-            chunks.append(chunk)
-    data = b"".join(chunks)
-    suffix = next((ext for magic, ext in IMAGE_TYPES.items() if data.startswith(magic)), None)
-    if suffix is None:
-        raise RuntimeError("TV screenshot is not a JPEG or PNG image.")
+def save_image(data: bytes, destination: Path) -> Path:
+    suffix = next(ext for magic, ext in IMAGE_TYPES.items() if data.startswith(magic))
     path = destination.with_suffix(suffix)
     path.write_bytes(data)
     path.chmod(0o600)
@@ -85,11 +58,11 @@ async def act(args: argparse.Namespace) -> dict:
                     await tv.ensure_input()
                 result["action_applied"] = True
             await asyncio.sleep(args.settle)
-            shot = await client.request("tv/executeOneShot")
+            data = await client.screenshot()
             directory = state_dir() / "screenshots"
             directory.mkdir(exist_ok=True, mode=0o700)
             name = time.strftime("%Y%m%d-%H%M%S") + f"-{time.monotonic_ns() % 1000:03d}"
-            path = await asyncio.to_thread(download_image, str(shot.get("imageUri")), directory / name, config.tv.host)
+            path = save_image(data, directory / name)
             result.update(screenshot=str(path), current_app=await client.current_app())
         except Exception as err:
             result.update(ok=False, error=str(err) or type(err).__name__)

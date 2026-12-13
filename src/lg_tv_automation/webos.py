@@ -1,8 +1,10 @@
-"""A minimal LG webOS (SSAP) client: pairing, requests, Luna calls and buttons.
+"""A minimal LG webOS (SSAP) client: pairing, requests, subscriptions, Luna
+calls, buttons and screenshots.
 
 Only what playback and the maintenance transport use. Replies are matched by
 message id, every round trip has a deadline, and a dropped connection fails
-all pending requests immediately instead of leaving them to time out.
+all pending requests (and ends all subscriptions) immediately instead of
+leaving them to time out.
 """
 
 from __future__ import annotations
@@ -12,6 +14,10 @@ import itertools
 import json
 import os
 import ssl
+import time
+import urllib.parse
+import urllib.request
+from collections.abc import AsyncIterator
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -24,6 +30,10 @@ from .log import log
 MANIFEST = json.loads(resources.files(__package__).joinpath("webos_manifest.json").read_text())
 REQUEST_TIMEOUT = 5.0
 PAIRING_TIMEOUT = 60.0
+CONNECT_RETRY_DELAY = 0.5
+OPEN_TIMEOUT = 2.0  # Per attempt; a healthy open takes 0.05-0.1 s, a stuck one never finishes.
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
+IMAGE_TYPES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG\r\n\x1a\n": ".png"}
 
 
 class WebOSError(RuntimeError):
@@ -45,11 +55,44 @@ def read_client_key(path: Path) -> str | None:
         return None
 
 
+def download_image(uri: str, host: str) -> bytes:
+    """Fetch a TV screenshot: only from the TV itself, never via redirects, bounded in size and time."""
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.scheme not in {"http", "https"} or parsed.hostname != host or parsed.username or parsed.password:
+        raise WebOSError("Screenshot URL is not hosted by the TV.")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_args):
+            raise WebOSError("Unexpected screenshot redirect.")
+
+    opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=_tls_context()))
+    deadline, chunks, total = time.monotonic() + 5, [], 0
+    with opener.open(uri, timeout=3) as response:
+        while chunk := response.read1(65536):
+            total += len(chunk)
+            if total > MAX_IMAGE_BYTES or time.monotonic() > deadline:
+                raise WebOSError("TV screenshot is too large or too slow.")
+            chunks.append(chunk)
+    data = b"".join(chunks)
+    if not any(data.startswith(magic) for magic in IMAGE_TYPES):
+        raise WebOSError("TV screenshot is not a JPEG or PNG image.")
+    return data
+
+
 def write_client_key(path: Path, key: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(key + "\n")
+
+
+def _body(uri: str, reply: dict) -> dict[str, Any]:
+    body = reply.get("payload")
+    body = body if isinstance(body, dict) else {}
+    if reply.get("type") == "error" or body.get("returnValue") is False:
+        detail = body.get("errorText") or reply.get("error") or body
+        raise WebOSError(f"{uri} failed: {detail}")
+    return body
 
 
 class WebOSClient:
@@ -62,19 +105,30 @@ class WebOSClient:
         self._pointer: ClientConnection | None = None
         self._reader: asyncio.Task | None = None
         self._pending: dict[str, asyncio.Future] = {}
+        self._subscriptions: dict[str, asyncio.Queue] = {}
         self._ids = itertools.count(1)
 
     @property
     def connected(self) -> bool:
         return self._reader is not None and not self._reader.done()
 
-    async def connect(self, *, timeout: float = 8.0) -> None:
-        """Open the socket and register, waiting longer if the TV shows a pairing prompt."""
+    async def connect(self, *, timeout: float = 8.0, attempts: int = 3) -> None:
+        """Open the socket and register, waiting longer if the TV shows a pairing prompt.
+
+        The TV occasionally refuses a connection or never answers (seen after
+        playback, after menu actions and once at idle: an 8 s hang), so each
+        attempt gets OPEN_TIMEOUT and opening is retried.
+        """
         await self.close()
-        try:
-            self._ws = await asyncio.wait_for(self._open(self.url), timeout)
-        except (OSError, TimeoutError, WebSocketException, InvalidURI) as err:
-            raise WebOSError(f"Cannot reach the TV at {self.url}: {err or type(err).__name__}") from err
+        for attempt in range(attempts):
+            try:
+                self._ws = await asyncio.wait_for(self._open(self.url), min(timeout, OPEN_TIMEOUT))
+                break
+            except (OSError, TimeoutError, WebSocketException, InvalidURI) as err:
+                if attempt == attempts - 1 or isinstance(err, InvalidURI):
+                    raise WebOSError(f"Cannot reach the TV at {self.url}: "
+                                     f"{type(err).__name__}{f': {err}' if str(err) else ''}") from err
+                await asyncio.sleep(CONNECT_RETRY_DELAY * (attempt + 1))
         try:
             await self._register(timeout)
         except BaseException:
@@ -123,7 +177,13 @@ class WebOSClient:
                     message = json.loads(raw)
                 except ValueError:
                     continue
-                future = self._pending.pop(message.get("id"), None) if isinstance(message, dict) else None
+                if not isinstance(message, dict):
+                    continue
+                queue = self._subscriptions.get(message.get("id"))
+                if queue is not None:
+                    queue.put_nowait(message)
+                    continue
+                future = self._pending.pop(message.get("id"), None)
                 if future is not None and not future.done():
                     future.set_result(message)
         except ConnectionClosed:
@@ -133,6 +193,8 @@ class WebOSClient:
                 if not future.done():
                     future.set_exception(WebOSError("TV connection closed."))
             self._pending.clear()
+            for queue in self._subscriptions.values():
+                queue.put_nowait(None)
 
     async def request(self, uri: str, payload: dict | None = None, *, timeout: float = REQUEST_TIMEOUT) -> dict[str, Any]:
         """One SSAP round trip. Raises WebOSError on error replies, timeouts and disconnects."""
@@ -151,12 +213,40 @@ class WebOSClient:
             raise WebOSError("TV connection closed.") from err
         finally:
             self._pending.pop(message_id, None)
-        body = reply.get("payload")
-        body = body if isinstance(body, dict) else {}
-        if reply.get("type") == "error" or body.get("returnValue") is False:
-            detail = body.get("errorText") or reply.get("error") or body
-            raise WebOSError(f"{uri} failed: {detail}")
-        return body
+        return _body(uri, reply)
+
+    async def subscribe(self, uri: str, payload: dict | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Yield the current value, then each change the TV pushes. Ends when the connection closes."""
+        if not self.connected or self._ws is None:
+            raise WebOSError("Not connected to the TV.")
+        message_id = f"sub_{next(self._ids)}"
+        queue: asyncio.Queue = asyncio.Queue()
+        self._subscriptions[message_id] = queue
+        try:
+            await self._ws.send(json.dumps({"id": message_id, "type": "subscribe",
+                                            "uri": f"ssap://{uri}", "payload": {**(payload or {}), "subscribe": True}}))
+            first = True
+            while True:
+                if first:
+                    try:
+                        message = await asyncio.wait_for(queue.get(), REQUEST_TIMEOUT)
+                    except TimeoutError:
+                        raise WebOSError(f"No reply from the TV to {uri} within {REQUEST_TIMEOUT:g}s.") from None
+                    first = False
+                else:
+                    message = await queue.get()
+                if message is None:
+                    return
+                yield _body(uri, message)
+        except ConnectionClosed:
+            return
+        finally:
+            self._subscriptions.pop(message_id, None)
+
+    async def screenshot(self) -> bytes:
+        """The TV's own capture of what it is showing (JPEG)."""
+        shot = await self.request("tv/executeOneShot")
+        return await asyncio.to_thread(download_image, str(shot.get("imageUri")), self.host)
 
     async def luna(self, uri: str, params: dict, *, timeout: float = 3.0) -> None:
         """Run an internal Luna call via the notification-alert callback.

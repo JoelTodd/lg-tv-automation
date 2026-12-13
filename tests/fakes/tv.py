@@ -56,8 +56,8 @@ class FakeTV:
 
     # --- Server ---------------------------------------------------------------
 
-    async def start(self) -> FakeTV:
-        self._server = await serve(self._handle, "127.0.0.1", 0, process_request=self._http)
+    async def start(self, port: int = 0) -> FakeTV:
+        self._server = await serve(self._handle, "127.0.0.1", port, process_request=self._http)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
 
