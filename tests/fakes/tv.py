@@ -2,12 +2,13 @@
 
 It models only what lg-tv-play relies on (input, classification, picture mode,
 per-mode TruMotion, hidden "other" settings via the alert/Luna trick, the
-pointer socket and screenshots), records every request, and has switches to
+pointer socket, screenshots and SSAP subscriptions), records every request, and has switches to
 reproduce the failure modes seen on the real TV. Like the real C4, it keeps a
 picture mode per 4:4:4 Pass Through state and loads it when that flag changes.
 With ``renegotiation`` set, changing the Game Optimizer master switch drops the
 HDMI signal after a delay, and the signal's return undoes picture writes made
-while it was down.
+while it was down. Screenshots are black from the Game Optimizer write until
+the signal returns, as on the real TV, or whenever ``picture`` is False.
 """
 
 from __future__ import annotations
@@ -17,13 +18,16 @@ import json
 import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 60
+FAKES = Path(__file__).parent
+DESKTOP_JPEG = (FAKES / "screen-desktop.jpg").read_bytes()  # What a screenshot shows with a picture...
+BLACK_JPEG = (FAKES / "screen-black.jpg").read_bytes()      # ...and without one.
 CLIENT_KEY = "fake-client-key"
 
 
@@ -44,7 +48,10 @@ class FakeTV:
     signal_after_launch: bool = True
     renegotiation: tuple[float, float] | None = None  # (delay, duration) of the HDMI drop after a flag change.
     memory: dict[str, str] = field(default_factory=dict)  # 4:4:4 Pass Through ("on"/"off") -> picture mode.
-    on_drop: Any = None  # Called when the signal drops (e.g. to make the fake KWin forget the output's settings).
+    picture: bool = True  # False: a signal but no picture (the October "No Signal while connected" case).
+    blanked: bool = False  # Set from a Game Optimizer write until the signal returns.
+    on_drop: Any = None
+    on_subscribe: Any = None  # Called with the URI of each new subscription (the guard starts with playback).  # Called when the signal drops (e.g. to make the fake KWin forget the output's settings).
     # Records
     requests: list[tuple[str, dict]] = field(default_factory=list)
     luna_calls: list[dict] = field(default_factory=list)
@@ -52,6 +59,7 @@ class FakeTV:
     connections: int = 0
     port: int = 0
     _alerts: dict[str, dict] = field(default_factory=dict)
+    _subscribers: list[list] = field(default_factory=list)  # [ws, id, uri, payload, last body]
     _server: Any = None
 
     # --- Server ---------------------------------------------------------------
@@ -73,7 +81,8 @@ class FakeTV:
 
     def _http(self, _connection, request):
         if request.path == "/shot.jpg":
-            return Response(HTTPStatus.OK, "OK", Headers({"Content-Type": "image/jpeg"}), JPEG)
+            image = DESKTOP_JPEG if self.showing_picture else BLACK_JPEG
+            return Response(HTTPStatus.OK, "OK", Headers({"Content-Type": "image/jpeg"}), image)
         return None
 
     async def _handle(self, ws: ServerConnection) -> None:
@@ -97,6 +106,14 @@ class FakeTV:
             uri = message["uri"].removeprefix("ssap://")
             payload = message.get("payload") or {}
             self.requests.append((uri, payload))
+            if message.get("type") == "subscribe":
+                body = self._respond(uri, payload)
+                self._subscribers.append([ws, message["id"], uri, payload, body])
+                if self.on_subscribe is not None:
+                    self.on_subscribe(uri)
+                await ws.send(json.dumps({"type": "response", "id": message["id"],
+                                          "payload": {"returnValue": True, "subscribed": True, **body}}))
+                continue
             if uri in self.silent_uris:
                 continue
             if uri in self.fail_uris:
@@ -109,6 +126,54 @@ class FakeTV:
             except KeyError as err:
                 reply = {"type": "error", "id": message["id"], "error": f"404 no such service or method {err}"}
             await ws.send(json.dumps(reply))
+            await self.notify()
+
+    async def notify(self) -> None:
+        """Push changed values to subscribers, like the TV does: settings and apps, never input status."""
+        for subscriber in list(self._subscribers):
+            ws, message_id, uri, payload, last = subscriber
+            if uri == "com.webos.service.eim/getAllInputStatus":
+                continue
+            body = self._respond(uri, payload)
+            if body == last:
+                continue
+            subscriber[4] = body
+            try:
+                await ws.send(json.dumps({"type": "response", "id": message_id, "payload": {"returnValue": True, **body}}))
+            except Exception:
+                self._subscribers.remove(subscriber)
+
+    def _notify_soon(self) -> None:
+        asyncio.get_running_loop().create_task(self.notify())
+
+    def hiccup(self, after: float, duration: float, reload: str | None = None) -> None:
+        """Mid-film HDMI drop: blackout and signal loss, then (optionally) a picture-mode reload on return."""
+        loop = asyncio.get_running_loop()
+
+        def down() -> None:
+            self.signal, self.blanked = False, True
+            self._notify_soon()
+
+        def up() -> None:
+            self.signal, self.blanked = True, False
+            if reload is not None:
+                self.picture_mode = reload
+            self._notify_soon()
+
+        loop.call_later(after, down)
+        loop.call_later(after + duration, up)
+
+    def change(self, after: float, **fields) -> None:
+        """Change state later, as the viewer would with the remote."""
+        def apply() -> None:
+            for name, value in fields.items():
+                setattr(self, name, value)
+            self._notify_soon()
+        asyncio.get_running_loop().call_later(after, apply)
+
+    @property
+    def showing_picture(self) -> bool:
+        return self.signal and self.picture and not self.blanked
 
     # --- Behaviour ------------------------------------------------------------
 
@@ -168,6 +233,7 @@ class FakeTV:
             if self._pass_through() != pass_through:
                 self.picture_mode = self.memory.get(self._pass_through(), self.picture_mode)
             if self.renegotiation is not None and self.other.get("gameOptimization") != optimizer:
+                self.blanked = True
                 self._renegotiate()
             return
         path = "current-app" if category == "picture" else "per-input"
@@ -191,13 +257,15 @@ class FakeTV:
         loop = asyncio.get_running_loop()
 
         def back() -> None:
-            self.signal = True
+            self.signal, self.blanked = True, False
             self.picture_mode = self.memory.get(self._pass_through(), self.picture_mode)
+            self._notify_soon()
 
         def drop() -> None:
             self.signal = False
             if self.on_drop is not None:
                 self.on_drop()
+            self._notify_soon()
 
         loop.call_later(delay, drop)
         loop.call_later(delay + duration, back)

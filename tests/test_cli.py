@@ -73,7 +73,16 @@ def test_doctor_reports_each_area(sandbox):
     lines = done.stdout.splitlines()
     names = [line[2:16].strip() for line in lines if line[:1] in "✓!✗"]
     assert names[:2] == ["Tools", "Config"] and "Display" in names and "TV" in names and names[-1] == "Session"
-    assert any(line.startswith("✓ TV") and "expert1" in line for line in lines), done.stdout
+    assert any(line.startswith("✓ TV") and "expert1" in line and "picture on screen" in line for line in lines), done.stdout
+
+
+def test_doctor_catches_a_signal_without_a_picture(sandbox):
+    from fakes.tv import FakeTV
+    with ThreadedTV(FakeTV(picture=False)) as tv:
+        sandbox.configure(tv.port)
+        done = lg_tv_play("--doctor")
+    assert done.returncode == 1
+    assert any(line.startswith("✗ TV") and "shows no picture" in line for line in done.stdout.splitlines()), done.stdout
 
 
 def remote(*args: str) -> dict:

@@ -86,7 +86,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         monkeypatch.setenv(key, str(value))
     monkeypatch.delenv("NO_COLOR", raising=False)
     # Keep failure-path tests fast; the real values only matter on real hardware.
-    monkeypatch.setattr(tv_module, "VERIFY_TIMEOUT", .3)
+    monkeypatch.setattr(tv_module, "VERIFY_TIMEOUT", .15)
     monkeypatch.setattr("lg_tv_automation.webos.CONNECT_RETRY_DELAY", 0)
     monkeypatch.setattr(tv_module, "SIGNAL_TIMEOUT", .3)
     return Sandbox(tmp_path, state)

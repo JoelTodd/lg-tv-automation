@@ -63,7 +63,7 @@ class TvSection:
     input: str = "HDMI_1"
     port: int = 3001
     tls: bool = True
-    settle: float = 1.5  # Seconds to watch for the HDMI drop after the game flags are written.
+    settle: float = 1.0  # Seconds to watch for the blackout after the game flags are written.
 
 
 @dataclass(frozen=True)

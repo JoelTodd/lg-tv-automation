@@ -154,6 +154,46 @@ def test_relabel_failure_is_critical(sandbox):
     assert any(e.startswith("Input classification failed") for e in result.errors)
 
 
+def test_picture_measurement_tells_a_picture_from_none():
+    from fakes.tv import BLACK_JPEG, DESKTOP_JPEG
+
+    from lg_tv_automation.tv import image_stats, is_picture
+    assert is_picture(*image_stats(DESKTOP_JPEG))
+    assert not is_picture(*image_stats(BLACK_JPEG))
+    assert not is_picture(0.1, 3.1) and is_picture(24.3, 25.6)  # Measured on the C4.
+
+
+def test_signal_without_picture_is_a_critical_failure(sandbox):
+    """The October case: hdmiSignalExist true, screen showing No Signal."""
+    tv = FakeTV(picture=False)
+    result = run(tv, lambda c: c.apply(CONFIG.movie_profile(hdr=False)))
+    assert any("reports an HDMI_1 signal but shows no picture" in e for e in result.errors)
+
+
+def test_blackout_is_detected_before_the_signal_flag_drops(sandbox, monkeypatch):
+    """The screen goes black at once; hdmiSignalExist only drops later. The picture check must not be fooled."""
+    monkeypatch.setattr("lg_tv_automation.tv.SIGNAL_TIMEOUT", 3)
+    tv = FakeTV(renegotiation=(.4, .2), other={"gameOptimization": "on", "444BypassHDMI1": "on"})
+    started = time.monotonic()
+    result = run(tv, lambda c: c.apply(CONFIG.movie_profile(hdr=False)), settle=.15)
+    assert result.errors == [] and tv.signal and tv.showing_picture
+    assert time.monotonic() - started >= .6  # Waited for the signal to drop and return.
+
+
+def test_subscriptions_push_changes(sandbox):
+    tv = FakeTV()
+
+    async def scenario(controller):
+        stream = controller.client.subscribe("settings/getSystemSettings", {"category": "picture", "keys": ["pictureMode"]})
+        first = await anext(stream)
+        tv.change(.05, picture_mode="vivid")
+        second = await asyncio.wait_for(anext(stream), 2)
+        await stream.aclose()
+        return first["settings"]["pictureMode"], second["settings"]["pictureMode"]
+
+    assert run(tv, scenario) == ("expert1", "vivid")
+
+
 def test_connect_retries_a_tv_that_refuses_for_a_moment(sandbox, monkeypatch):
     monkeypatch.setattr("lg_tv_automation.webos.CONNECT_RETRY_DELAY", .1)
 

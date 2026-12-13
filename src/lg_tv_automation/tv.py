@@ -24,18 +24,39 @@ that shapes the sequence:
 from __future__ import annotations
 
 import asyncio
+import functools
+import subprocess
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .config import TvProfile
 from .log import log
 from .webos import WebOSClient
 
+PICTURE_FRESH = 3.0  # Seconds a screenshot-confirmed picture counts as current.
+BLACK_MEAN, BLACK_SPREAD = 2.0, 6.0  # 0-255 grey. Measured: no picture 0.1/3.1, desktop 24/25.
 VERIFY_TIMEOUT = 3.0   # Per picture-mode write path; the system path verifies in ~0.1 s.
 SIGNAL_TIMEOUT = 6.0   # For the HDMI signal to come back.
+
+
+@functools.lru_cache(maxsize=4)
+def image_stats(data: bytes) -> tuple[float, float]:
+    """Mean and standard deviation of a JPEG/PNG's grey levels (decoded small by ffmpeg)."""
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", "-", "-vf", "scale=96:54", "-f", "rawvideo",
+                          "-pix_fmt", "gray", "-"], input=data, capture_output=True, timeout=5, check=True).stdout
+    if not raw:
+        raise ValueError("empty image")
+    pixels = np.frombuffer(raw, np.uint8).astype(np.float32)
+    return float(pixels.mean()), float(pixels.std())
+
+
+def is_picture(mean: float, spread: float) -> bool:
+    return mean >= BLACK_MEAN or spread >= BLACK_SPREAD
 
 
 @dataclass
@@ -49,11 +70,13 @@ class ProfileResult:
 
 
 class TvController:
-    def __init__(self, client: WebOSClient, input_id: str, *, settle: float = 1.5):
+    def __init__(self, client: WebOSClient, input_id: str, *, settle: float = 1.0):
         self.client = client
         self.input_id = input_id
         self.input_app = f"com.webos.app.{input_id.lower().replace('_', '')}"
         self.settle = settle
+        self._screenshot_failed = False
+        self._picture_seen = float("-inf")
 
     # --- Reads ------------------------------------------------------------
 
@@ -91,24 +114,68 @@ class TvController:
             await self.wait_for(self.client.current_app, lambda app: app == self.input_app,
                                 "Active HDMI input", interval=.1)
 
-    async def ensure_signal(self) -> None:
-        """KScreen can report a healthy output while the TV shows No Signal."""
-        info = await self.input_info()
-        if info.get("hdmiSignalExist", True):
-            return
-        await self.wait_for(self.input_info, lambda i: bool(i.get("hdmiSignalExist")),
-                            f"{self.input_id} signal", timeout=SIGNAL_TIMEOUT, interval=.5)
+    async def signal(self) -> bool:
+        return bool((await self.input_info()).get("hdmiSignalExist", True))
+
+    async def picture_visible(self) -> bool | None:
+        """Whether the TV is showing a picture, measured from its own screenshot; None if unmeasurable.
+
+        ``hdmiSignalExist`` lags: the screen goes black ~0.1 s after a Game
+        Optimizer write but the flag stays true for ~0.8 s, and once (Oct
+        2026) the TV showed No Signal while everything reported connected.
+        """
+        try:
+            stats = await asyncio.to_thread(image_stats, await self.client.screenshot())
+        except Exception as err:
+            if not self._screenshot_failed:
+                log(f"Cannot measure the TV picture ({err}); relying on its signal flag.")
+                self._screenshot_failed = True
+            return None
+        return is_picture(*stats)
+
+    async def showing(self) -> bool:
+        """Signal flag and picture both say the PC's picture is on screen."""
+        return await self.signal() and await self.picture_visible() is not False
+
+    async def ensure_picture(self, what: str = "HDMI signal") -> None:
+        """Wait (up to SIGNAL_TIMEOUT) until the TV has a signal and shows a picture.
+
+        The signal flag is polled (~10 ms a read) and the picture confirmed
+        with one screenshot (~0.45 s with a picture) once the flag is up. A
+        confirmation from the last PICTURE_FRESH seconds is reused.
+        """
+        deadline = time.monotonic() + SIGNAL_TIMEOUT
+        while True:
+            signal = await self.signal()
+            if signal and time.monotonic() - self._picture_seen < PICTURE_FRESH:
+                return
+            visible = await self.picture_visible() if signal else False
+            if signal and visible is not False:
+                self._picture_seen = time.monotonic()
+                return
+            if time.monotonic() >= deadline:
+                if signal:
+                    raise RuntimeError(f"The TV reports an {self.input_id} signal but shows no picture "
+                                       f"(waited {SIGNAL_TIMEOUT:g}s for the {what}).")
+                raise RuntimeError(f"No {self.input_id} signal (waited {SIGNAL_TIMEOUT:g}s for the {what}).")
+            await asyncio.sleep(.1)
 
     async def await_renegotiation(self) -> None:
-        """Watch ``settle`` seconds for the HDMI drop a flag change causes; if it comes, wait for the signal."""
+        """Watch ``settle`` seconds for the blackout a Game Optimizer change causes; if it comes, wait it out.
+
+        Screenshots go black ~0.1 s after the write, ~0.7 s before the signal
+        flag drops, so they are what detects the start.
+        """
+        self._picture_seen = float("-inf")
         deadline = time.monotonic() + self.settle
         while time.monotonic() < deadline:
-            if not (await self.input_info()).get("hdmiSignalExist", True):
-                await self.wait_for(self.input_info, lambda i: bool(i.get("hdmiSignalExist")),
-                                    f"{self.input_id} signal after HDMI renegotiation",
-                                    timeout=SIGNAL_TIMEOUT, interval=.1)
+            signal = await self.signal()
+            visible = await self.picture_visible() if signal else False
+            if not signal or visible is False:
+                await self.ensure_picture("HDMI renegotiation")
                 return
-            await asyncio.sleep(.1)
+            if visible:
+                self._picture_seen = time.monotonic()
 
     async def classify_input(self, profile: TvProfile) -> None:
         def ok(info: dict) -> bool:
@@ -213,7 +280,7 @@ class TvController:
 
         async def final_check() -> None:
             await self.ensure_input()
-            await self.ensure_signal()
+            await self.ensure_picture()
             mode = await self.picture("pictureMode")
             motion = await self.picture("truMotionMode") if profile.tru_motion is not None else None
             if mode != profile.picture_mode or motion != profile.tru_motion:

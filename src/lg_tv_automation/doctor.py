@@ -116,6 +116,7 @@ async def check_tv(config: Config) -> Check:
             app = await client.current_app()
             info = await tv.input_info()
             mode = await tv.picture("pictureMode")
+            visible = await tv.picture_visible() if app == config.input_app else None
             try:
                 sw = await client.request("com.webos.service.update/getCurrentSWInformation")
                 firmware = f"{sw.get('product_name', 'webOS')} {sw.get('minor_ver', '?')}"
@@ -132,12 +133,17 @@ async def check_tv(config: Config) -> Check:
         problems.append(f"showing {app}, not {config.input_app}")
     if not info.get("hdmiSignalExist", True):
         problems.append("no HDMI signal")
+    elif visible is False:
+        return Check("fail", "TV", f"{config.tv.host}: reports an HDMI signal but its screenshot shows no picture",
+                     "Unplug and replug the HDMI cable at the TV, or turn the TV off and on")
     label = f"{info.get('label')}/{Path(str(info.get('icon'))).stem}"
     if label != f"{desktop.label}/{desktop.icon}":
         problems.append(f"input classified as {label}")
     if mode != desktop.picture_mode:
         problems.append(f"picture mode {mode}")
-    detail = f"{config.tv.host} ({firmware}), {config.tv.input} '{info.get('label')}', {mode}, connected in {elapsed:.2f}s"
+    shown = {True: "picture on screen", False: "no picture", None: "picture not measured"}[visible]
+    detail = (f"{config.tv.host} ({firmware}), {config.tv.input} '{info.get('label')}', {mode}, {shown}, "
+              f"connected in {elapsed:.2f}s")
     if problems:
         return Check("warn", "TV", detail + " — " + "; ".join(problems) + " (not the desktop profile)",
                      "lg-tv-play --restore")
