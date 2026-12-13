@@ -1,14 +1,16 @@
 # Development
 
-Four feedback loops, from fastest to most real. Use the fastest one that can
-show the change.
+Feedback loops, from fastest to most real. Use the fastest one that can show
+the change.
 
 | Loop | Command | Time | Touches hardware |
 | --- | --- | --- | --- |
 | Test suite | `.venv/bin/pytest` | ~3 s | no |
 | Simulator | `.venv/bin/python scripts/simulate.py MOVIE` | seconds | no |
 | Doctor | `lg-tv-play --doctor` | <0.5 s | reads only |
-| Live check | `.venv/bin/python scripts/live-check.py` | ~15 s per clip | **yes**: switches the TV and display |
+| Live check | `.venv/bin/python scripts/live-check.py` | ~12 s per clip | **yes**: switches the TV and display |
+| Trace | `.venv/bin/python scripts/trace.py MOVIE` | one playback | **yes** |
+| Menu check | `scripts/movie-state.py sdr\|sdr25\|hdr`, then the remote | ~1 min | **yes** |
 
 Lint with `.venv/bin/ruff check .` (configured in `pyproject.toml`).
 
@@ -34,6 +36,10 @@ What's real and what's simulated:
   alert/Luna mechanism, the pointer socket and screenshots. It records every
   request and has switches for the failure modes seen on the real TV:
   `ignore_picture_paths`, `drift_to`, `fail_uris`, `silent_uris`, signal loss.
+  Like the real C4, it remembers a picture mode per 4:4:4 Pass Through state.
+  With `renegotiation=(delay, duration)` it drops the signal when Game
+  Optimizer changes and undoes picture writes made during the drop; `on_drop`
+  can make the fake KScreen forget settings at that moment.
   `ThreadedTV` runs it in a thread for subprocess tests.
 - **KScreen**: [`tests/fakes/bin/kscreen-doctor`](../tests/fakes/bin/kscreen-doctor)
   reads and writes a JSON state file and logs each call.
@@ -44,7 +50,7 @@ What's real and what's simulated:
   pseudo-terminal, so the dashboard, alternate screen, PTY relay and report
   are covered.
 
-Tests shorten the TV verify/backoff/signal timeouts through `monkeypatch` in
+Tests shorten the TV verify/signal timeouts through `monkeypatch` in
 `conftest.py`. The real values only matter on real hardware.
 
 To add a scenario, use `conftest.play()` for an in-process session, or
@@ -67,9 +73,26 @@ real command, prints time-to-first-frame and total time per clip, then runs
 `--doctor`. Clips are cached in `~/.cache/lg-tv-automation/clips/`. Run single
 clips with e.g. `scripts/live-check.py hdr`.
 
-For anything that exists only in TV menus (Game Optimizer dashboard, 4:4:4,
-Deep Colour), use the remote and look at the screenshots; see the
-[skill](../.claude/skills/lg-tv-control/SKILL.md).
+Expected on this workstation (Dec 2026): first frame 4.3–4.6 s, about 12.3 s
+in total for a 4 s clip. About 3.2 s of the first frame is the TV's HDMI
+renegotiation and 0.65 s is mpv's start (half of that is NVIDIA Vulkan device
+creation).
+
+## Trace
+
+`scripts/trace.py` runs the real command (any `lg-tv-play` arguments) with
+every SSAP request, Luna write, KScreen call and TV step timestamped on
+stderr. For a single question, such as "does this flag drop the signal?",
+write a short scratch script against `WebOSClient`/`TvController`; the
+experiments behind the TV sequence were done that way.
+
+## Menu check
+
+Hidden settings can't be read back, so their effect is checked in the TV's
+own menus. `scripts/movie-state.py sdr|sdr25|hdr` puts the display and TV
+into that movie state without playing anything. Inspect with the remote (see
+the [skill](../.claude/skills/lg-tv-control/SKILL.md)), then run
+`lg-tv-play --restore`.
 
 ## Dependencies
 

@@ -26,14 +26,25 @@ JPEG path) and `current_app`. **Read the screenshot before choosing the next
 action.** Keys: UP DOWN LEFT RIGHT ENTER BACK MENU QMENU ADVANCE_SETTING.
 HOME and EXIT are refused: on a bare HDMI screen they open the TV's home menu.
 Launch accepts only `com.webos.app.gameoptimizer` and `com.webos.app.hdmi1`–`4`.
-`--settle` (0–3 s) is the wait before the screenshot; if the image is
-mid-animation, `observe --settle 0.5`.
+`--settle` (0–3 s) is the wait before the screenshot. Defaults follow the
+TV's measured timings (overlays 2.5 s, ENTER 1.2 s, BACK 1 s, focus moves
+0.6 s); the Game Optimiser dashboard can take ~3 s to draw, so if the image is
+blank or mid-animation, `observe --settle 1`. Screenshots include the TV's
+own menus.
 
 ## Rules
 
 - Navigate from what the latest screenshot shows: labels and focus. Don't
   rely on remembered menu positions, counts or batches of keys; layouts shift
-  (General's layout changes after visiting Game Optimiser).
+  (General's layout changes after visiting Game Optimiser), and chained keys
+  sent while a menu is still opening close it again.
+- Menu paths (webOS 24): Settings (ADVANCE_SETTING) → General → Game
+  Optimiser shows the dashboard (Game Optimiser switch, VRR, Low Latency);
+  General → External Devices → HDMI Settings has 4:4:4 Pass Through. QMENU
+  shows the picture mode ("HDR Picture Mode" with an HDR signal).
+- To inspect a movie state, the TV and display must be in it while nothing
+  is playing (the commands share lg-tv-play's lock); restore afterwards with
+  `lg-tv-play --restore`.
 - If focus is unclear, press one directional key and compare. If lost, BACK.
   Never repeatedly toggle a control to find out what it does.
 - Before changing anything, note its visible value. Change only what the user

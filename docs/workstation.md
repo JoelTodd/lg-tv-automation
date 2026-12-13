@@ -6,9 +6,9 @@ Current as of 13 December 2026. `lg-tv-play --doctor` checks the parts marked �
 | --- | --- |
 | OS | Fedora 44 KDE, Plasma/KWin 6.8.4 (Wayland), kernel 7.3 |
 | GPU | NVIDIA RTX 4070 Ti, driver 620.85 (open modules). KWin and mpv render on it |
-| iGPU | AMD Radeon 610M (Ryzen 7 9800X3D), enabled in firmware since 2 Dec 2026, no display attached |
+| iGPU | AMD Radeon 610M (Ryzen 7 9800X3D), enabled in firmware since 2 Dec 2026, unused (disabling it in the BIOS is fine) |
 | TV ✔︎ | LG OLED55C45LA (C4, 2024), webOS 24, firmware 23.30 (Dec 2026); webOS input `HDMI_1` |
-| Output ✔︎ | KScreen `HDMI-A-3` (was `HDMI-A-1` before the iGPU appeared), found by EDID |
+| Output ✔︎ | KScreen `HDMI-A-1` or `HDMI-A-3` depending on boot (see below), found by EDID |
 | Desktop ✔︎ | 3840×2160 @ 119.88 Hz, SDR, scale 2.5; TV *Expert* (`expert1`), game features on |
 | Player | mpv 0.41 (`vo=gpu-next`, Vulkan), FFmpeg 8.1 |
 
@@ -25,17 +25,38 @@ Disabling WCG instead would degrade HDR, so don't.
 | [`assets/edid/lg-tv-sscr2-no-allm-vrr.bin`](../assets/edid/lg-tv-sscr2-no-allm-vrr.bin) (installed in `/usr/lib/firmware/edid/`) | `556231a8…ee676d3` |
 | [`assets/edid/lg-tv-sscr2-original.bin`](../assets/edid/lg-tv-sscr2-original.bin) (the TV's own) | `c5bd1e2b…b376077426` |
 
-The kernel argument names the connector:
-`drm.edid_firmware=HDMI-A-3:edid/lg-tv-sscr2-no-allm-vrr.bin`. When the iGPU
-was enabled, the TV's connector was renumbered and the old `HDMI-A-1`
-argument silently stopped applying. The doctor compares the live EDID
-(`/sys/class/drm/card*-HDMI-A-3/edid`) with the firmware file and prints the
-`grubby` command to fix a mismatch. If the iGPU is disabled again, the
-connector goes back to `HDMI-A-1` and the doctor will say so.
+The kernel argument names connectors, and the TV's name isn't stable: DRM
+numbers HDMI connectors across GPUs in the order the drivers register. When
+nvidia-drm comes first the TV is `HDMI-A-1`; when amdgpu (the iGPU) comes
+first it is `HDMI-A-3`, and both orders have happened. So the argument covers
+both, and the spare entry lands on an unused iGPU port:
+`drm.edid_firmware=HDMI-A-1:edid/lg-tv-sscr2-no-allm-vrr.bin,HDMI-A-3:edid/lg-tv-sscr2-no-allm-vrr.bin`.
+[`scripts/edid-override.sh`](../scripts/edid-override.sh) (run with sudo,
+then reboot) sets it and puts the file in the initramfs. The doctor compares
+the live EDID with the firmware file, and warns when the argument names only
+one connector on a two-GPU machine.
 
 With the override active, KScreen reports no VRR policy. Without it, it
 reports `vrrPolicy` (set to *never*), and lg-tv-play sets VRR to *never* for
 movies either way.
+
+## TV behaviour (firmware 23.30, verified Dec 2026)
+
+Checked on screen with the remote in each state:
+
+| State | Picture | Game Optimiser | VRR | Low Latency | 4:4:4 Pass Through |
+| --- | --- | --- | --- | --- | --- |
+| Desktop | Expert (Bright space, daytime) | on | on | on (input lag *Boost*) | on |
+| SDR movie | FILMMAKER | off | off | off | off |
+| HDR movie | HDR FILMMAKER | off | off | off | off |
+
+Measured: only the Game Optimizer switch makes the TV renegotiate HDMI
+(signal down ~0.75–3.1 s after the write). KWin sees that as the output and
+HDMI audio sink unplugging for ~1.2 s, and keeps the mode/HDR settings when it
+comes back. 4:4:4 Pass Through switches the TV between two remembered picture
+modes. The SSAP system picture-mode write applies in ~0.1 s; the Luna
+current-app and per-input writes often don't take. The HDMI settings menu also
+offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 
 ## Known issues
 
@@ -44,15 +65,17 @@ movies either way.
   replugging HDMI recovered it. The cause is unknown and one incident happened
   without any writes. lg-tv-play checks `hdmiSignalExist` and won't start
   playback without a signal.
-- **Picture mode drift.** Once, the restored desktop showed `filmMaker`
-  although the API had verified `expert1`. Profiles now re-check and repair
-  the mode once after the hidden HDMI writes; it hasn't recurred.
 - **Hidden switches can't be read back.** Game Optimizer, ALLM, VRR and 4:4:4
-  writes are acknowledged but not readable. They were visually confirmed (Oct
-  2026) for the desktop, SDR movie and HDR movie profiles. Re-check with the
-  remote if picture behaviour seems wrong.
-- **Vulkan Video decoding** stalled mpv at shutdown with driver 615, so
-  playback uses `hwdec=nvdec`. That may be fixed in 620; to test, play with
-  `-- --hwdec=vulkan` a few times and see whether it exits promptly.
+  writes are acknowledged but not readable; see the table above for the last
+  visual check. Re-check with `scripts/movie-state.py` and the remote after a
+  firmware update or if picture behaviour seems wrong.
+- **Vulkan Video decoding** deadlocks mpv at shutdown about one run in
+  fifteen, with NVIDIA drivers 615 and 620 (main thread waiting in
+  `mp_destroy`; it ignores SIGTERM). Playback uses `hwdec=nvdec`. When Vulkan
+  ran, it reached the first frame 0.12 s sooner and played a UHD encode with
+  seeking without drops. To re-test after a driver update, loop
+  `scripts/live-check.py` with `hwdec=vulkan`; lg-tv-play stops an mpv that
+  hasn't exited 5 s after playback ends.
 - **Dolby Vision** plays as HDR10-equivalent PQ: mpv applies the RPU
   (including profile 5's reshaping) and the TV gets HDR10, not a DV signal.
+  Profile 7 discs play their HDR10 base layer plus RPU, without the enhancement layer.

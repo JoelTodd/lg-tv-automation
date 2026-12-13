@@ -70,27 +70,44 @@ touched when the output reports a policy.
 
 ## TV profile sequence (tv.py)
 
-Each step is there because of behaviour observed on the real TV:
+Each step follows from behaviour measured on the real TV (C4, firmware 23.30,
+Dec 2026; `scripts/trace.py` shows the timings):
 
 1. **Bring HDMI 1 to the front** if another app is showing.
 2. **Classify the input** (label + icon). This decides LG's processing path. As
    a generic HDMI/PC input, Low Latency stayed on even with every hidden flag
    off; as *Blu-ray Player* it turns off. Failure is critical.
 3. **Hidden HDMI flags** via the Luna alert trick (below), in a fixed order:
-   the Game Optimizer master switch goes first when enabling and last when
-   disabling, and 4:4:4 bypass always goes last. A settle delay follows (1 s by default).
-4. **Picture mode**, if it differs. Three write paths are tried in turn, each
-   verified by reading the mode back: Luna current-app, SSAP system settings,
-   Luna per-input/dynamic-range category. Different firmware states honour
-   different ones. If all fail, that's a warning here; step 7 decides.
+   the `gameMode` switch goes first when enabling and last when disabling,
+   and 4:4:4 Pass Through always goes last. Two of them have side effects:
+   - Changing the **Game Optimizer** switch (`gameOptimization`) makes the TV
+     renegotiate HDMI. The signal drops ~0.75 s after the write and returns
+     ~2.4 s later. For KWin this is a hotplug: the output and the HDMI audio
+     sink disappear for about a second.
+   - Changing **4:4:4 Pass Through** loads the picture mode the TV remembers
+     for that state (FILMMAKER for off, Expert for on), overriding earlier
+     picture writes.
+
+   So the step then watches for the drop for `[tv] settle` seconds (1.5 by
+   default) and, if it comes, waits for the signal to return.
+4. **Picture mode**, if it still differs (usually the remembered mode is
+   already right). The SSAP system-settings write verifies in ~0.1 s. The
+   Luna current-app and per-input writes are fallbacks: on this firmware they
+   often don't take. A picture write made while the signal is down is undone
+   when it returns, which is why this comes after step 3's wait. Failure is a
+   warning here; step 6 decides.
 5. **TruMotion** (movies only): current app, then per-mode category, verified.
-6. If 4 or 5 wrote anything (or failed partway), **resend the hidden flags**,
-   because picture writes can reset them.
-7. **Final check**: the picture mode was seen to drift after step 6, so it is
-   read once more. If wrong, it is repaired once (mode, motion, flags) and
-   re-verified. A persistent mismatch is critical.
-8. **HDMI signal**: KScreen can show a healthy output while the TV says *No
-   Signal*. `hdmiSignalExist` must be true (or come back within 6 s). Critical.
+6. **Final check**: HDMI 1 in front, `hdmiSignalExist` true (or back within
+   6 s), and picture mode/TruMotion still right. A mismatch is repaired once.
+   Persistent failure is critical.
+
+The flags are written once. Re-sending them after picture writes changes
+nothing (no renegotiation follows), so picture writes don't reset them.
+
+After the TV is ready, the session re-reads KScreen and reapplies the movie
+display state if the hotplug lost it. mpv starts only after all of this: an
+mpv window created while KWin has no output fails with *No screens could be
+found*. Starting mpv paused during the renegotiation was tried and does this.
 
 Critical failures stop playback before mpv starts and trigger restoration.
 Warnings are logged and playback continues.
