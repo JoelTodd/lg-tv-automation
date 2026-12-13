@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import TV_OUTPUT
 
-from lg_tv_automation.config import Config, parse_config
+from lg_tv_automation.config import parse_config
 from lg_tv_automation.display import (
     DisplayState,
     Output,
@@ -17,7 +17,6 @@ from lg_tv_automation.display import (
     cadence_fits,
     choose_mode,
     desktop_state,
-    edid_vendor,
     find_tv_connector,
     movie_state,
 )
@@ -113,9 +112,8 @@ OUTPUT = Output.from_kscreen(TV_OUTPUT)
 
 
 @pytest.mark.parametrize("refresh, fps, fits", [
-    (119.88, 23.976, True), (119.88, 24.0, True), (119.88, 29.97, True), (119.88, 59.94, True),
-    (119.88, 60.0, True), (119.88, 25.0, False), (119.88, 50.0, False), (100.0, 25.0, True),
-    (100.0, 50.0, True), (60.0, 23.976, False),
+    (119.88, 23.976, True), (119.88, 59.94, True), (119.88, 25.0, False), (100.0, 25.0, True),
+    (60.0, 23.976, False),
 ])
 def test_cadence(refresh, fps, fits):
     assert cadence_fits(refresh, fps) is fits
@@ -146,11 +144,6 @@ def test_vrr_is_only_touched_when_the_output_has_a_policy():
 EDID_HEADER = b"\x00\xff\xff\xff\xff\xff\xff\x00"
 
 
-def test_edid_vendor():
-    assert edid_vendor(EDID_HEADER + bytes([0x1E, 0x6D]) + bytes(118)) == "GSM"
-    assert edid_vendor(b"junk") is None
-
-
 def fake_drm(root: Path, connectors: dict[str, tuple[str, bytes]]) -> Path:
     for name, (status, edid) in connectors.items():
         (root / name).mkdir(parents=True)
@@ -163,7 +156,7 @@ def test_find_tv_connector_by_edid(tmp_path):
     lg = EDID_HEADER + bytes([0x1E, 0x6D]) + bytes(118)
     other = EDID_HEADER + bytes([0x10, 0xAC]) + bytes(118)
     drm = fake_drm(tmp_path, {"card1-HDMI-A-1": ("connected", other), "card1-DP-1": ("disconnected", b""),
-                              "card2-HDMI-A-3": ("connected", lg)})
+                              "card1-DP-2": ("connected", b"junk"), "card2-HDMI-A-3": ("connected", lg)})
     assert find_tv_connector(drm) == "HDMI-A-3"
     assert find_tv_connector(fake_drm(tmp_path / "none", {"card1-DP-1": ("connected", other)})) is None
 
@@ -187,11 +180,6 @@ def test_edid_override_check(tmp_path):
     assert check_edid_override(OUTPUT, both, drm, firmware).status == "ok"
     (firmware / "edid/tv.bin").write_bytes(b"different")
     assert check_edid_override(OUTPUT, arg.format("HDMI-A-3:edid/tv.bin"), drm, firmware).status == "fail"
-
-
-def test_config_dataclass_is_hashable_and_frozen():
-    with pytest.raises(AttributeError):
-        Config().tv.host = "x"  # type: ignore[misc]
 
 
 def test_log_survives_a_closed_terminal():

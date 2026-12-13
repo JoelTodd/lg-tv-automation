@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from fakes.tv import CLIENT_KEY, FakeTV
 
+from lg_tv_automation import hdrmeta
 from lg_tv_automation import tv as tv_module
 from lg_tv_automation.config import load_config
 from lg_tv_automation.dashboard import PlaybackUI
@@ -91,6 +92,9 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(tv_module, "SIGNAL_TIMEOUT", .3)
     monkeypatch.setattr("lg_tv_automation.guard.POLL_INTERVAL", .05)
     monkeypatch.setattr("lg_tv_automation.guard.QUIET", .1)
+    # Never read this machine's real DRM connector; HDR sessions see KWin's usual empty infoframe.
+    monkeypatch.setattr("lg_tv_automation.hdrmeta.OBSERVE_DELAY", 0)
+    monkeypatch.setattr("lg_tv_automation.hdrmeta.read", lambda connector: hdrmeta.HdrInfoframe("PQ", 0, 0.0, 0, 0))
     return Sandbox(tmp_path, state)
 
 
@@ -134,3 +138,15 @@ async def play(sandbox: Sandbox, tv: FakeTV, movie: Path, *, stop_after: float |
     async with PlaybackUI(movie, dashboard=False) as ui:
         ui.result = await play_movie(movie, load_config(), ui, stop, list(mpv_args))
     return ui.result, ui
+
+
+# The slowest tests (≥0.9 s: real terminals, real mpv, whole sessions with waits) start first, so that
+# parallel workers overlap them instead of finishing on them; the suite's wall time then stays near its
+# longest test plus worker start-up, whatever the test count.
+SLOW_FIRST = ("test_dashboard_in_a_terminal", "test_real_mpv_headless", "test_hdr_playback_records",
+              "test_mpv_hanging_after_playback", "test_guard_", "test_display_settings_lost",
+              "test_command_plays_and_reports", "test_stop_during_playback", "test_unsettable_picture_mode")
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    items.sort(key=lambda item: not item.name.startswith(SLOW_FIRST))

@@ -325,16 +325,16 @@ def test_guard_keeps_a_picture_change_made_with_the_remote(sandbox, clips, monke
 
 def test_hdr_playback_records_the_infoframe_sdr_does_not(sandbox, clips, monkeypatch):
     from lg_tv_automation import hdrmeta
-    seen = hdrmeta.HdrInfoframe("PQ", 0, 0.0, 0, 0)
+    seen = hdrmeta.HdrInfoframe("PQ", 1000, 0.005, 1000, 180)
     reads = []
-    monkeypatch.setattr(hdrmeta, "OBSERVE_DELAY", 0)
     monkeypatch.setattr(hdrmeta, "read", lambda connector: reads.append(connector) or seen)
-    monkeypatch.setenv("FAKE_MPV_SECONDS", "0.5")
 
     async def scenario(clip):
         async with FakeTV() as tv:
             return await play(sandbox, tv, clips[clip])
 
     assert asyncio.run(scenario("sdr24"))[0] == 0 and reads == [] and hdrmeta.last() is None
-    assert asyncio.run(scenario("hdr"))[0] == 0 and reads == ["HDMI-A-3"]
+    result, ui = asyncio.run(scenario("hdr"))
+    assert result == 0 and reads == ["HDMI-A-3"]
     assert hdrmeta.last()[0] == seen
+    assert any("KWin now passes HDR metadata" in m for m in ui.messages)

@@ -180,20 +180,6 @@ def test_blackout_is_detected_before_the_signal_flag_drops(sandbox, monkeypatch)
     assert time.monotonic() - started >= .6  # Waited for the signal to drop and return.
 
 
-def test_subscriptions_push_changes(sandbox):
-    tv = FakeTV()
-
-    async def scenario(controller):
-        stream = controller.client.subscribe("settings/getSystemSettings", {"category": "picture", "keys": ["pictureMode"]})
-        first = await anext(stream)
-        tv.change(.05, picture_mode="vivid")
-        second = await asyncio.wait_for(anext(stream), 2)
-        await stream.aclose()
-        return first["settings"]["pictureMode"], second["settings"]["pictureMode"]
-
-    assert run(tv, scenario) == ("expert1", "vivid")
-
-
 def test_connect_retries_a_tv_that_refuses_for_a_moment(sandbox, monkeypatch):
     monkeypatch.setattr("lg_tv_automation.webos.CONNECT_RETRY_DELAY", .1)
 

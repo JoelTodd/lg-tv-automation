@@ -28,7 +28,7 @@ def playing_ui() -> PlaybackUI:
     return ui
 
 
-@pytest.mark.parametrize("size", [(80, 24), (120, 40), (64, 22), (40, 10)])
+@pytest.mark.parametrize("size", [(80, 24), (40, 10)])  # Typical, and the smallest supported.
 def test_frames_fit_the_terminal(size):
     columns, lines = size
     rows = dashboard(playing_ui(), columns, lines, time.monotonic())

@@ -17,8 +17,10 @@ Lint with `.venv/bin/ruff check .` (configured in `pyproject.toml`).
 
 ## Test suite
 
-`pytest` runs in parallel (`-n auto --dist worksteal` via pytest-xdist;
-work stealing keeps the few ~1.5 s tests from landing last). Every test gets its own
+`pytest` runs in parallel (`-n auto --dist load` via pytest-xdist). conftest.py
+starts the slowest tests first, so `load`'s round-robin spreads them across
+workers and wall time stays near worker start-up plus the longest test (~3.3 s);
+without that it drifted between 3.3 and 4.6 s with the order. Every test gets its own
 sandbox: temporary XDG directories, a config pointing at a fresh simulated TV,
 and fake tools first on `PATH`. Nothing reads or writes the real config, TV or
 display. Useful variations:
@@ -65,6 +67,24 @@ Tests shorten the TV verify/signal/retry timeouts and the guard's intervals thro
 To add a scenario, use `conftest.play()` for an in-process session, or
 `lg_tv_play()` / `run_in_terminal()` for the real command, and assert on the
 `FakeTV` fields and `sandbox.output` / `sandbox.kscreen_changes()`.
+
+### What the 94 tests cover
+
+Each one guards a behaviour that broke or was measured on this machine; a test
+that only re-checks Python or a library doesn't belong here.
+
+| File | Tests | Covers |
+| --- | --- | --- |
+| test_session.py | 20 | Whole sessions against the simulated TV, KScreen and mpv: SDR/HDR/25 fps setup and exact restore, stops at every stage, mpv crashes/hangs/SIGTERM-ignoring, recovery after a killed run, lost display settings after the HDMI hotplug, the playback guard (drop + repair, remote changes kept), HDR infoframe recording |
+| test_tv.py | 18 | The TV sequence and client: pairing, errors/timeouts, flag order, renegotiation waits, picture-mode write fallbacks, drift repair, picture measurement, connect retries |
+| test_units.py | 38 | Pure logic: config validation, media classification (incl. DV profile 5), frame-rate/cadence choice, KScreen state, EDID/connector finding, logging on a closed terminal, test card self-test, infoframe parsing; most are table rows of one test each |
+| test_cli.py | 10 | The real command as a subprocess: argument parsing, SIGTERM/SIGHUP, the doctor, the remote, real mpv headless, the dashboard in a real PTY |
+| test_dashboard.py | 8 | Rendering at the smallest and a typical terminal size, notices, the exit report, wide characters, the spectrum |
+
+Removed in the Dec 2026 review: a frozen-dataclass check (tests Python), a
+separate EDID-vendor test (folded into connector finding), a client
+subscription test (the guard session tests exercise subscriptions end to end),
+and redundant cadence and terminal-size rows.
 
 ## Simulator
 

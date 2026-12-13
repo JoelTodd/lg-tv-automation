@@ -28,7 +28,7 @@ lg_tv_automation = ["mpv.conf", "webos_manifest.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -n auto --dist worksteal"
+addopts = "-q -n auto --dist load"
 markers = ["e2e: runs real mpv/ffmpeg against the simulated TV and display"]
 
 [tool.ruff]

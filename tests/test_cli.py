@@ -152,7 +152,7 @@ def run_in_terminal(command: list[str], *, columns: int = 80, lines: int = 24, t
 
 def test_dashboard_in_a_terminal(sandbox, clips, monkeypatch):
     """The interactive path: alternate screen, live frames, PTY relay of mpv output, final report."""
-    monkeypatch.setenv("FAKE_MPV_SECONDS", "1.2")
+    monkeypatch.setenv("FAKE_MPV_SECONDS", "0.6")
     with ThreadedTV() as tv:
         sandbox.configure(tv.port)
         status, output = run_in_terminal([sys.executable, "-m", "lg_tv_automation", str(clips["hdr"])])
