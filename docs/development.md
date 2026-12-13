@@ -1,0 +1,79 @@
+# Development
+
+Four feedback loops, from fastest to most real. Use the fastest one that can
+show the change.
+
+| Loop | Command | Time | Touches hardware |
+| --- | --- | --- | --- |
+| Test suite | `.venv/bin/pytest` | ~3 s | no |
+| Simulator | `.venv/bin/python scripts/simulate.py MOVIE` | seconds | no |
+| Doctor | `lg-tv-play --doctor` | <0.5 s | reads only |
+| Live check | `.venv/bin/python scripts/live-check.py` | ~15 s per clip | **yes**: switches the TV and display |
+
+Lint with `.venv/bin/ruff check .` (configured in `pyproject.toml`).
+
+## Test suite
+
+`pytest` runs in parallel (`-n auto` via pytest-xdist). Every test gets its own
+sandbox: temporary XDG directories, a config pointing at a fresh simulated TV,
+and fake tools first on `PATH`. Nothing reads or writes the real config, TV or
+display. Useful variations:
+
+```bash
+.venv/bin/pytest -k session                # just the lifecycle scenarios
+.venv/bin/pytest -m "not e2e" -n0          # skip real mpv; serial, for pdb/prints
+.venv/bin/pytest --durations=10            # find slow tests
+```
+
+What's real and what's simulated:
+
+- **ffprobe**: real, against tiny generated clips (SDR 24/25 fps, PQ HDR10,
+  audio with cover art) cached in `.pytest_cache/d/clips-v1/`.
+- **TV**: [`tests/fakes/tv.py`](../tests/fakes/tv.py), a websocket server
+  speaking real SSAP: pairing, input status, picture/motion settings, the
+  alert/Luna mechanism, the pointer socket and screenshots. It records every
+  request and has switches for the failure modes seen on the real TV:
+  `ignore_picture_paths`, `drift_to`, `fail_uris`, `silent_uris`, signal loss.
+  `ThreadedTV` runs it in a thread for subprocess tests.
+- **KScreen**: [`tests/fakes/bin/kscreen-doctor`](../tests/fakes/bin/kscreen-doctor)
+  reads and writes a JSON state file and logs each call.
+- **mpv**: [`tests/fakes/mpv-bin/mpv`](../tests/fakes/mpv-bin/mpv) serves JSON
+  IPC and exits like mpv, with configurable duration, exit status and
+  SIGTERM-ignoring. The `e2e` tests use **real mpv** with null outputs.
+- **Terminal**: `run_in_terminal` in `test_cli.py` runs the command on a
+  pseudo-terminal, so the dashboard, alternate screen, PTY relay and report
+  are covered.
+
+Tests shorten the TV verify/backoff/signal timeouts through `monkeypatch` in
+`conftest.py`. The real values only matter on real hardware.
+
+To add a scenario, use `conftest.play()` for an in-process session, or
+`lg_tv_play()` / `run_in_terminal()` for the real command, and assert on the
+`FakeTV` fields and `sandbox.output` / `sandbox.kscreen_changes()`.
+
+## Simulator
+
+`scripts/simulate.py MOVIE [--seconds N] [--real-mpv] [-- mpv options]` runs
+the real `lg-tv-play`, dashboard included, against the simulated TV and
+KScreen. Afterwards it prints the KScreen calls made and the TV's final state.
+Use it to work on the dashboard or the session flow without touching the TV.
+With `--real-mpv` the movie really plays, on the current display settings.
+
+## Live check
+
+Ask before running it: it changes what's on the TV. It plays three generated
+4K clips (SDR 23.976, SDR 25 → 100 Hz, HDR10) for 4 s each, muted, through the
+real command, prints time-to-first-frame and total time per clip, then runs
+`--doctor`. Clips are cached in `~/.cache/lg-tv-automation/clips/`. Run single
+clips with e.g. `scripts/live-check.py hdr`.
+
+For anything that exists only in TV menus (Game Optimizer dashboard, 4:4:4,
+Deep Colour), use the remote and look at the screenshots; see the
+[skill](../.claude/skills/lg-tv-control/SKILL.md).
+
+## Dependencies
+
+`constraints-tested.txt` pins the versions the suite last passed with;
+`scripts/setup.sh` installs with it. To update: `pip install -U -e '.[dev]'`,
+run the suite and a live check, then `pip freeze --exclude-editable >
+constraints-tested.txt` (keep the header comment).
