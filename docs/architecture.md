@@ -152,6 +152,11 @@ picture mode or reset TruMotion (seen with 4:4:4 changes). The guard:
 It is best effort: its failures are logged and never stop playback, and it
 reconnects if the TV connection drops. It stops before restoration begins.
 
+Alongside it, for HDR films, hdrmeta.py reads the HDR infoframe KWin sends
+(the connector's `HDR_OUTPUT_METADATA`, through libdrm, no privileges) 3 s
+in, records it in the state directory and logs a notice if it carries
+mastering or light-level metadata. The doctor reports the last reading.
+
 ### The Luna alert trick (webos.py)
 
 Hidden settings (`category: other`) and per-input picture settings aren't

@@ -321,3 +321,20 @@ def test_guard_keeps_a_picture_change_made_with_the_remote(sandbox, clips, monke
     writes = [p for uri, p in tv.requests if uri == "settings/setSystemSettings"]
     assert {"category": "picture", "settings": {"pictureMode": "filmMaker"}} in writes  # Profile setup only...
     assert writes.count({"category": "picture", "settings": {"pictureMode": "filmMaker"}}) == 1  # ...no fight.
+
+
+def test_hdr_playback_records_the_infoframe_sdr_does_not(sandbox, clips, monkeypatch):
+    from lg_tv_automation import hdrmeta
+    seen = hdrmeta.HdrInfoframe("PQ", 0, 0.0, 0, 0)
+    reads = []
+    monkeypatch.setattr(hdrmeta, "OBSERVE_DELAY", 0)
+    monkeypatch.setattr(hdrmeta, "read", lambda connector: reads.append(connector) or seen)
+    monkeypatch.setenv("FAKE_MPV_SECONDS", "0.5")
+
+    async def scenario(clip):
+        async with FakeTV() as tv:
+            return await play(sandbox, tv, clips[clip])
+
+    assert asyncio.run(scenario("sdr24"))[0] == 0 and reads == [] and hdrmeta.last() is None
+    assert asyncio.run(scenario("hdr"))[0] == 0 and reads == ["HDMI-A-3"]
+    assert hdrmeta.last()[0] == seen

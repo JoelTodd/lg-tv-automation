@@ -79,7 +79,7 @@ EDID unless set), extra mpv arguments. See `Config` in
 
 Run `lg-tv-play --doctor` after setup and after system updates. It checks
 tools, config, the display output, the EDID override, the TV's connection and
-state, and leftover sessions, and prints a fix for anything wrong. It doesn't
+state, the HDR metadata KWin sent during the last HDR film, and leftover sessions, and prints a fix for anything wrong. It doesn't
 change anything.
 
 ## More

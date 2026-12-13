@@ -225,3 +225,29 @@ def test_testcard_colour_maths_and_drawing():
         pytest.skip("system python3 lacks python3-cairo / python3-gobject")
     done = subprocess.run([str(system_python), str(script), "--self-test"], capture_output=True, text=True)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+
+
+def hdr_blob(eotf=2, max_mastering=0, min_mastering=0, max_cll=0, max_fall=0) -> bytes:
+    import struct
+    primaries = (35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450)
+    return struct.pack("<IBB8H4H", 0, eotf, 0, *primaries, max_mastering, min_mastering, max_cll, max_fall)
+
+
+def test_hdr_infoframe_parsing():
+    from lg_tv_automation import hdrmeta
+    empty = hdrmeta.parse(hdr_blob())
+    assert empty.eotf == "PQ" and not empty.has_metadata
+    full = hdrmeta.parse(hdr_blob(max_mastering=1000, min_mastering=50, max_cll=1000, max_fall=180))
+    assert full.has_metadata and full.min_mastering == 0.005
+    assert full.describe() == "PQ, mastering 1000 nits, MaxCLL 1000, MaxFALL 180"
+
+
+def test_doctor_reports_the_last_hdr_infoframe(sandbox):
+    from lg_tv_automation import hdrmeta
+    from lg_tv_automation.doctor import check_hdr_metadata
+    assert check_hdr_metadata().status == "ok" and "not seen yet" in check_hdr_metadata().detail
+    hdrmeta.record(hdrmeta.parse(hdr_blob()), Path("film.mkv"))
+    assert check_hdr_metadata().status == "ok" and "KWin sends none" in check_hdr_metadata().detail
+    hdrmeta.record(hdrmeta.parse(hdr_blob(max_mastering=4000, max_cll=3500)), Path("film.mkv"))
+    check = check_hdr_metadata()
+    assert check.status == "warn" and "mastering 4000 nits" in check.detail and check.fix

@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import hdrmeta
 from .config import Config, client_key_path, config_path, load_config, runtime_dir
 from .display import Output, list_outputs, resolve_output_name
 from .session import state_path
@@ -150,6 +151,18 @@ async def check_tv(config: Config) -> Check:
     return Check("ok", "TV", detail)
 
 
+def check_hdr_metadata() -> Check:
+    """What KWin sent the TV during the last HDR film (recorded by the session; nothing is read live)."""
+    seen = hdrmeta.last()
+    if seen is None:
+        return Check("ok", "HDR metadata", "not seen yet: recorded during the next HDR film")
+    info, when = seen
+    if info.has_metadata:
+        return Check("warn", "HDR metadata", f"KWin now passes it on ({info.describe()}; {when})",
+                     "the TV could tone-map per film: see docs/workstation.md, HDR tone mapping")
+    return Check("ok", "HDR metadata", f"KWin sends none ({when}): mpv tone-maps, the TV runs HGIG")
+
+
 def check_session() -> Check:
     with (runtime_dir() / "lg-tv-play.lock").open("a") as handle:
         try:
@@ -192,6 +205,8 @@ async def run_doctor() -> int:
             checks.append(edid)
             report(edid, colour=colour)
         checks.append(await tv)
+        report(checks[-1], colour=colour)
+        checks.append(check_hdr_metadata())
         report(checks[-1], colour=colour)
     checks.append(check_session())
     report(checks[-1], colour=colour)

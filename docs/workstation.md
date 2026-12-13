@@ -77,7 +77,10 @@ offers *Dolby Vision PC*, which nothing on Linux can drive yet.
 - KWin's HDR infoframe is always PQ with zero mastering/MaxCLL values,
   whatever mpv sends (read from the connector's `HDR_OUTPUT_METADATA`). So
   the TV can't tone-map per film: mpv does it once (BT.2390, static, see
-  mpv.conf) and the TV runs HGIG.
+  mpv.conf) and the TV runs HGIG. Every HDR film records the infoframe
+  (hdrmeta.py) and the doctor shows the last one; if a KWin update starts
+  passing metadata on, it warns, and passthrough with the TV's Dynamic Tone
+  Mapping *Off* becomes worth testing.
 - HDR FILMMAKER had Dynamic Tone Mapping *on* before this (not LG's
   default), so HDR films were tone-mapped twice. The desktop's Expert mode
   still has it on; lg-tv-play only sets HDR FILMMAKER.

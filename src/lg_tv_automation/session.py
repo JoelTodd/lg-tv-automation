@@ -17,11 +17,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import player
+from . import hdrmeta, player
 from .config import Config, client_key_path, runtime_dir
 from .dashboard import PlaybackUI
 from .display import Display, DisplayState, Output, desktop_state, movie_state
-from .guard import PlaybackGuard, Targets
+from .guard import Pause, PlaybackGuard, Targets
 from .log import log
 from .media import probe, resolve_movie
 from .tv import TvController
@@ -181,8 +181,15 @@ async def play_movie(movie: Path, config: Config, ui: PlaybackUI, stop: asyncio.
             ui.set_phase("Playback")
             profile = config.movie_profile(hdr=media.hdr)
             targets = Targets(profile.picture_mode, profile.tru_motion)
-            status = await player.play(path, [*config.mpv.args, *mpv_args], ui, stop,
-                                       guard=lambda pause: PlaybackGuard(station.tv, targets, pause).run())
+            output = station.output.name if station.output is not None else None
+
+            async def watch(pause: Pause) -> None:
+                jobs = [PlaybackGuard(station.tv, targets, pause).run()]
+                if media.hdr and output is not None:
+                    jobs.append(hdrmeta.observe(output, path))
+                await asyncio.gather(*jobs)
+
+            status = await player.play(path, [*config.mpv.args, *mpv_args], ui, stop, guard=watch)
             if stop.is_set() or status == player.QUIT_BY_USER:
                 result = 130
             elif status:
