@@ -65,7 +65,7 @@ async def run(args: argparse.Namespace, mpv_args: list[str]) -> int:
             stop.set()
 
     loop = asyncio.get_running_loop()
-    for number in (signal.SIGINT, signal.SIGTERM):
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         loop.add_signal_handler(number, on_signal)
     try:
         if args.restore:
@@ -80,7 +80,7 @@ async def run(args: argparse.Namespace, mpv_args: list[str]) -> int:
                 ui.result = 1
             return ui.result
     finally:
-        for number in (signal.SIGINT, signal.SIGTERM):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             loop.remove_signal_handler(number)
 
 

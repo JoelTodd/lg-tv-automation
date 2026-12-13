@@ -14,4 +14,12 @@ def log(message: str) -> None:
     if sink is not None:
         sink(message)
     else:
-        print(f"[lg-tv-play] {message}", file=sys.stderr, flush=True)
+        write_line(sys.stderr, f"[lg-tv-play] {message}")
+
+
+def write_line(stream, line: str) -> None:
+    """Print, ignoring a closed terminal or pipe: losing output must never stop restoration."""
+    try:
+        print(line, file=stream, flush=True)
+    except (OSError, ValueError):
+        pass

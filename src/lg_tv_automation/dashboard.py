@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .log import log_sink
+from .log import log_sink, write_line
 from .render import RESTORE_STAGES, clip, clock, colour_frame, dashboard, plain, shutter, wrap
 
 if TYPE_CHECKING:
@@ -119,7 +119,7 @@ class PlaybackUI:
     def _say(self, message: str) -> None:
         """Plain-mode progress line (not a diagnostic)."""
         if not self.enabled:
-            print(f"[lg-tv-play] {message}", file=self.stream, flush=True)
+            write_line(self.stream, f"[lg-tv-play] {message}")
 
     def notice(self, message: str) -> None:
         """Record a diagnostic; in plain mode also print it immediately."""

@@ -4,6 +4,8 @@
 $FAKE_MPV_SECONDS   play time before EOF (default 0.3)
 $FAKE_MPV_EXIT      exit status at EOF (default 0)
 $FAKE_MPV_STUBBORN  ignore SIGTERM (tests the kill fallback)
+$FAKE_MPV_HANG      after EOF, close IPC and never exit, ignoring SIGTERM
+                    (the Vulkan Video shutdown deadlock)
 $FAKE_MPV_ARGS      file to which argv is written as JSON
 """
 
@@ -59,6 +61,11 @@ async def main() -> int:
             writer.write(json.dumps(event).encode() + b"\n")
     await asyncio.sleep(0.02)
     server.close()
+    if os.environ.get("FAKE_MPV_HANG"):
+        for writer in clients:
+            writer.close()
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        await asyncio.Event().wait()
     return status
 
 

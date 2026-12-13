@@ -41,6 +41,26 @@ def test_command_plays_and_reports(sandbox, clips):
     assert sandbox.output["hdr"] is False and tv.picture_mode == "expert1"
 
 
+@pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGHUP"])
+def test_signals_stop_playback_and_restore(sandbox, clips, monkeypatch, signal_name):
+    """SIGHUP is what closing the terminal window sends mid-film."""
+    import signal
+    import time
+    monkeypatch.setenv("FAKE_MPV_SECONDS", "30")
+    with ThreadedTV() as tv:
+        sandbox.configure(tv.port)
+        proc = subprocess.Popen([sys.executable, "-c", "from lg_tv_automation.cli import main; main()",
+                                 str(clips["sdr24"])], stderr=subprocess.PIPE, text=True, env=os.environ.copy())
+        deadline = time.monotonic() + 10
+        while tv.picture_mode != "filmMaker" and time.monotonic() < deadline:
+            time.sleep(.05)
+        time.sleep(.3)  # Into playback.
+        proc.send_signal(getattr(signal, signal_name))
+        _, stderr = proc.communicate(timeout=15)
+    assert proc.returncode == 130, stderr
+    assert sandbox.output["hdr"] is False and tv.picture_mode == "expert1" and tv.label == "HDMI 1"
+
+
 def test_command_explains_missing_config(sandbox):
     done = lg_tv_play("whatever.mkv")
     assert done.returncode == 1 and "No configuration" in done.stderr

@@ -23,6 +23,7 @@ from .spectrum import watch_spectrum
 PROFILE = resources.files(__package__).joinpath("mpv.conf")
 DASHBOARD_ARGS = ("--terminal=yes", "--msg-level=all=warn", "--msg-color=no", "--term-status-msg=")
 QUIT_BY_USER = 4  # mpv's exit status for Ctrl+C / signals.
+EXIT_GRACE = 5.0  # Seconds mpv gets to exit after playback ends before it is stopped.
 
 
 def command(movie: Path, ipc: Path, *, dashboard: bool, extra: list[str]) -> list[str]:
@@ -51,7 +52,8 @@ class PtyOutput:
         self._transport.close()
 
 
-async def observe(ipc: Path, ui: PlaybackUI) -> None:
+async def observe(ipc: Path, ui: PlaybackUI, finished: asyncio.Event) -> None:
+    """Feed IPC events to the UI. ``finished`` is set when a file ends or the IPC connection closes."""
     writer = None
     try:
         async with asyncio.timeout(5):
@@ -72,12 +74,35 @@ async def observe(ipc: Path, ui: PlaybackUI) -> None:
                 continue
             if isinstance(event, dict):
                 ui.player_event(event)
+                kind = event.get("event")
+                if kind == "end-file":
+                    finished.set()
+                elif kind == "start-file":
+                    finished.clear()  # Another playlist entry.
     except (OSError, TimeoutError) as err:
         ui.notice(f"Player telemetry unavailable: {err or type(err).__name__}")
     finally:
         ui.telemetry = "Unavailable"
+        finished.set()
         if writer is not None:
             writer.close()
+
+
+async def exit_overdue(proc: asyncio.subprocess.Process, finished: asyncio.Event) -> None:
+    """Return once mpv has failed to exit EXIT_GRACE seconds after playback ended.
+
+    Guards against shutdown deadlocks in the GPU driver (seen with Vulkan Video
+    decoding), which would otherwise leave the TV in the movie profile forever.
+    """
+    while True:
+        await finished.wait()
+        try:
+            await asyncio.wait_for(asyncio.shield(proc.wait()), EXIT_GRACE)
+        except TimeoutError:
+            if finished.is_set():
+                return
+        else:
+            await asyncio.Event().wait()  # Exited: never return.
 
 
 async def relay_output(reader: asyncio.StreamReader, ui: PlaybackUI) -> None:
@@ -128,24 +153,31 @@ async def play(movie: Path, extra: list[str], ui: PlaybackUI, stop: asyncio.Even
                 *command(movie, ipc, dashboard=dashboard, extra=extra), **redirect)
         except FileNotFoundError:
             raise RuntimeError("mpv is not installed.") from None
-        helpers = [asyncio.create_task(observe(ipc, ui))]
+        finished = asyncio.Event()
+        helpers = [asyncio.create_task(observe(ipc, ui, finished))]
         if output is not None:
             output.close_slave()  # mpv holds its own copy; EOF arrives when it exits.
             helpers.append(asyncio.create_task(relay_output(output.reader, ui)))
             helpers.append(asyncio.create_task(watch_spectrum(proc.pid, ui)))
         exited = asyncio.create_task(proc.wait())
         stopped = asyncio.create_task(stop.wait())
+        overdue = asyncio.create_task(exit_overdue(proc, finished))
         try:
-            await asyncio.wait({exited, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({exited, stopped, overdue}, return_when=asyncio.FIRST_COMPLETED)
+            if overdue.done() and not exited.done():
+                ui.notice(f"mpv did not exit within {EXIT_GRACE:g}s after playback ended; stopping it.")
         finally:
             stopped.cancel()
+            overdue.cancel()
             await stop_process(proc)
+            ui.player_exit = proc.returncode
             # Let the output relay drain what mpv printed while exiting.
             for task in helpers[1:2]:
                 with suppress(TimeoutError):
                     await asyncio.wait_for(asyncio.shield(task), 1)
             for task in helpers:
                 task.cancel()
-            await asyncio.gather(*helpers, exited, stopped, return_exceptions=True)
-        ui.player_exit = proc.returncode
+            await asyncio.gather(*helpers, exited, stopped, overdue, return_exceptions=True)
+        if overdue.done() and not overdue.cancelled() and ui.end_reason == "eof":
+            return 0  # Played to the end; only mpv's exit hung.
         return proc.returncode

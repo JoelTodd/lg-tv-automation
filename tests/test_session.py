@@ -250,6 +250,7 @@ def test_concurrent_sessions_are_refused(sandbox, clips):
     assert asyncio.run(scenario()).connections == 0
 
 
+
 def test_display_settings_lost_in_the_hdmi_renegotiation_are_reapplied(sandbox, clips):
     async def scenario():
         tv = FakeTV(renegotiation=(.02, .05), on_drop=lambda: sandbox.set_output(hdr=False, wcg=False))
@@ -260,3 +261,20 @@ def test_display_settings_lost_in_the_hdmi_renegotiation_are_reapplied(sandbox, 
     assert result == 0
     assert any("reapplied" in e.message for e in ui.events)
     assert sandbox.kscreen_changes()[-2] == ["output.HDMI-A-3.hdr.enable", "output.HDMI-A-3.wcg.enable"]
+
+
+def test_mpv_hanging_after_playback_is_stopped_and_counts_as_played(sandbox, clips, monkeypatch):
+    """The Vulkan Video shutdown deadlock: mpv finishes the file, then never exits."""
+    monkeypatch.setenv("FAKE_MPV_HANG", "1")
+    monkeypatch.setattr("lg_tv_automation.player.EXIT_GRACE", .2)
+    monkeypatch.setattr("lg_tv_automation.player.stop_process.__kwdefaults__", {"grace": .2})
+
+    async def scenario():
+        async with FakeTV() as tv:
+            result, ui = await play(sandbox, tv, clips["sdr24"])
+            return result, ui, tv
+
+    result, ui, tv = asyncio.run(asyncio.wait_for(scenario(), 10))
+    assert result == 0
+    assert any("did not exit" in e.message for e in ui.events)
+    desktop_ok(sandbox, tv)

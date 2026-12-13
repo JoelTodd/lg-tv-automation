@@ -190,3 +190,16 @@ def test_edid_override_check(tmp_path):
 def test_config_dataclass_is_hashable_and_frozen():
     with pytest.raises(AttributeError):
         Config().tv.host = "x"  # type: ignore[misc]
+
+
+def test_log_survives_a_closed_terminal():
+    import os
+
+    from lg_tv_automation.log import write_line
+    read, write = os.pipe()
+    os.close(read)
+    stream = os.fdopen(write, "w")
+    write_line(stream, "restoring…")  # EPIPE must not abort restoration.
+    write_line(stream, "still restoring…")
+    with pytest.raises(BrokenPipeError):
+        stream.close()  # Only the buffered leftovers complain, at close.
