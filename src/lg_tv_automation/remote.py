@@ -31,11 +31,18 @@ BUTTONS = ("UP", "DOWN", "LEFT", "RIGHT", "ENTER", "BACK", "MENU", "QMENU", "ADV
 APPS = ("com.webos.app.gameoptimizer", *(f"com.webos.app.hdmi{i}" for i in range(1, 5)))
 
 
+KEEP_SCREENSHOTS = 20
+
+
 def save_image(data: bytes, destination: Path) -> Path:
+    """Save a screenshot privately, keeping only the newest KEEP_SCREENSHOTS in its directory."""
     suffix = next(ext for magic, ext in IMAGE_TYPES.items() if data.startswith(magic))
     path = destination.with_suffix(suffix)
     path.write_bytes(data)
     path.chmod(0o600)
+    shots = sorted((p for p in path.parent.iterdir() if p.suffix in (".jpg", ".png")), key=lambda p: p.name)
+    for old in shots[:-KEEP_SCREENSHOTS]:
+        old.unlink(missing_ok=True)
     return path
 
 

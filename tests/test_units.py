@@ -203,3 +203,11 @@ def test_log_survives_a_closed_terminal():
     write_line(stream, "still restoring…")
     with pytest.raises(BrokenPipeError):
         stream.close()  # Only the buffered leftovers complain, at close.
+
+
+def test_remote_keeps_only_the_newest_screenshots(tmp_path):
+    from lg_tv_automation.remote import KEEP_SCREENSHOTS, save_image
+    for index in range(KEEP_SCREENSHOTS + 5):
+        save_image(b"\xff\xd8\xff" + bytes(8), tmp_path / f"20261213-1200{index:02d}")
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert len(names) == KEEP_SCREENSHOTS and names[0] == "20261213-120005.jpg"

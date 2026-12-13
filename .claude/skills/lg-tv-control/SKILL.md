@@ -61,8 +61,8 @@ own menus.
   unless asked. The commands share lg-tv-play's lock, so they fail while a
   movie is playing.
 - Screenshots show the desktop and may contain private information. They stay
-  in `~/.local/state/lg-tv-automation/screenshots/`; delete them when done and
-  never commit them.
+  in `~/.local/state/lg-tv-automation/screenshots/` (only the newest 20 are
+  kept); delete them when done and never commit them.
 
 Profile values, the EDID override and known issues:
 [docs/workstation.md](../../../docs/workstation.md). Why each automated TV
