@@ -11,6 +11,7 @@ the change.
 | Live check | `.venv/bin/python scripts/live-check.py` | ~12 s per clip | **yes**: switches the TV and display |
 | Trace | `.venv/bin/python scripts/trace.py MOVIE` | one playback | **yes** |
 | Menu check | `scripts/movie-state.py sdr\|sdr25\|hdr`, then the remote | ~1 min | **yes** |
+| Test card still | `python3 scripts/testcard.py hdr --size 1920x1080 --still 10.6 -o f.png` | <0.5 s | no |
 
 Lint with `.venv/bin/ruff check .` (configured in `pyproject.toml`).
 
@@ -75,11 +76,39 @@ With `--real-mpv` the movie really plays, on the current display settings.
 
 ## Live check
 
-Ask before running it: it changes what's on the TV. It plays three generated
-4K clips (SDR 23.976, SDR 25 → 100 Hz, HDR10) for 4 s each, muted, through the
-real command, prints time-to-first-frame and total time per clip, then runs
-`--doctor`. Clips are cached in `~/.cache/lg-tv-automation/clips/`. Run single
-clips with e.g. `scripts/live-check.py hdr`.
+Ask before running it: it changes what's on the TV. It plays the 4K test card
+(SDR 23.976, SDR 25 → 100 Hz, HDR10) for 4 s each, muted, through the real
+command, prints time-to-first-frame and total time per clip, then runs
+`--doctor`. Clips are cached in `~/.cache/lg-tv-automation/testcard/`. Run single
+clips with e.g. `scripts/live-check.py hdr`, or the HLG one with `hlg`.
+
+## Test card (scripts/testcard.py)
+
+A 12-second 2D animation drawn with cairo and Pango, so it runs on the system
+`python3` (Fedora's python3-cairo and python3-gobject), not the venv. Pixel, a
+very wide-gamut teal robot, works through a checklist and points at each chart
+in turn, then flattens a bug. Every colour is specified in nits in a named
+gamut and encoded for the format before drawing, and `zscale` only converts
+RGB to YCbCr, so the code values are exact: decoded HDR10 patches land within
+half a 10-bit code of their PQ targets from 0 to 10,000 nits. The charts:
+
+- **How bright**: a nits ladder to the format's peak (10,000 for HDR10). The
+  HDR10 metadata says 1,000-nit P3 master, MaxCLL 1000, like most films.
+- **How dark**: true black plus near-black steps (0.005–1 nit, or 8-bit codes
+  17–32 for SDR).
+- **How spicy**: ramps from white to the native primaries, with marks where
+  BT.709 and P3 end.
+- **Staircases**: full-range, shadow and hue ramps.
+- **Frame strip**, **clap-o-meter** (a flash on the first frame of every
+  second, with a click at that exact sample), and **pixel peeping** (1-pixel
+  patterns in output pixels).
+- The ticker moves a whole number of output pixels per frame. Arrows and
+  corner brackets touch the edges for overscan. The speakers go left, then right.
+
+Clips take ~14 s each at 4K (4 parallel render/encode segments, joined
+without re-encoding). `--still` renders one frame to a PNG, with HDR
+tone-mapped for viewing; `--self-test` (run by pytest) checks the colour
+maths against published values and draws a small frame of each format.
 
 Expected on this workstation (Dec 2026): first frame 4.7–4.8 s, about 13 s
 in total for a 4 s clip. About 3.2 s of the first frame is the TV's HDMI

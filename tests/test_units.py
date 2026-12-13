@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -211,3 +213,15 @@ def test_remote_keeps_only_the_newest_screenshots(tmp_path):
         save_image(b"\xff\xd8\xff" + bytes(8), tmp_path / f"20261213-1200{index:02d}")
     names = sorted(p.name for p in tmp_path.iterdir())
     assert len(names) == KEEP_SCREENSHOTS and names[0] == "20261213-120005.jpg"
+
+
+def test_testcard_colour_maths_and_drawing():
+    """scripts/testcard.py runs on the system python (cairo + Pango); its self-test checks PQ/HLG/BT.1886
+    against published values and draws a small frame of each format."""
+    system_python = Path(sys.base_prefix) / "bin/python3"
+    script = Path(__file__).parents[1] / "scripts/testcard.py"
+    probe = subprocess.run([str(system_python), "-c", "import cairo, gi"], capture_output=True)
+    if probe.returncode:
+        pytest.skip("system python3 lacks python3-cairo / python3-gobject")
+    done = subprocess.run([str(system_python), str(script), "--self-test"], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Real-hardware check: play short generated clips through lg-tv-play, then --doctor.
+"""Real-hardware check: play the test card through lg-tv-play, then --doctor.
 
-    .venv/bin/python scripts/live-check.py [--seconds 4] [sdr24 sdr25 hdr ...]
+    .venv/bin/python scripts/live-check.py [--seconds 4] [sdr24 sdr25 hdr hlg ...]
 
 This switches the real TV and display (HDR, refresh rate, picture modes) and
-restores them after each clip. Clips are 4K test patterns with a quiet tone,
-generated once into ~/.cache/lg-tv-automation/clips and played muted. Prints
+restores them after each clip. The clips are the 4K test card (scripts/testcard.py),
+generated once into ~/.cache/lg-tv-automation/testcard and played muted. Prints
 one line per clip: time to first frame and total time including restoration.
+Watch a whole one with: lg-tv-play ~/.cache/lg-tv-automation/testcard/hdr.mkv
 """
 
 from __future__ import annotations
@@ -18,15 +19,11 @@ import sys
 import time
 from pathlib import Path
 
-CACHE = Path.home() / ".cache/lg-tv-automation/clips"
-SOURCE = ["-f", "lavfi", "-i", "testsrc2=s=3840x2160:d=10", "-f", "lavfi", "-i", "sine=f=440:d=10"]
-CLIPS = {
-    "sdr24": ["-r", "24000/1001", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"],
-    "sdr25": ["-r", "25", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"],
-    "hdr": ["-r", "24000/1001", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
-            "-x265-params", "log-level=none:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
-                            ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)"],
-}
+CACHE = Path.home() / ".cache/lg-tv-automation/testcard"
+TESTCARD = Path(__file__).with_name("testcard.py")
+CLIPS = {"sdr24": ("sdr", "24000/1001"), "sdr25": ("sdr", "25"), "hdr": ("hdr", "24000/1001"),
+         "hlg": ("hlg", "24000/1001")}
+DEFAULT = ["sdr24", "sdr25", "hdr"]
 
 
 def clip(name: str) -> Path:
@@ -34,14 +31,17 @@ def clip(name: str) -> Path:
     if not path.exists():
         CACHE.mkdir(parents=True, exist_ok=True)
         print(f"generating {path} …", flush=True)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", *SOURCE, *CLIPS[name], "-c:a", "aac", str(path)], check=True)
+        fmt, fps = CLIPS[name]
+        # The test card draws with the system python's cairo/Pango, not the venv's packages.
+        system_python = Path(sys.base_prefix) / "bin/python3"
+        subprocess.run([str(system_python), str(TESTCARD), fmt, "--fps", fps, "-o", str(path)], check=True)
     return path
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=4)
-    parser.add_argument("clips", nargs="*", choices=list(CLIPS), default=list(CLIPS))
+    parser.add_argument("clips", nargs="*", choices=list(CLIPS), default=DEFAULT)
     args = parser.parse_args()
     command = [str(Path(sys.executable).with_name("lg-tv-play"))]
     failures = 0
