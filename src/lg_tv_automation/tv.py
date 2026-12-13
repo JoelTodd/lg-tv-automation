@@ -1,17 +1,24 @@
 """Apply a TvProfile to the TV and verify what the API can verify.
 
-The sequence below was established on the real TV (OLED, webOS 2024 firmware)
-and each step exists for an observed reason:
+Behaviour of the real TV (LG C4, webOS 24, firmware 23.30, measured Dec 2026)
+that shapes the sequence:
 
 * Input classification (label/icon) is functional, not cosmetic: a generic
   HDMI/PC classification kept Low Latency on for movies.
-* Game Optimizer/ALLM/VRR/4:4:4 flags are hidden settings, written via Luna in
-  a fixed order. Their visible state cannot be read back, so they are re-sent
-  after any picture write (which can reset them).
-* Picture mode writes can be ignored by one API and honoured by another, so
-  three paths are tried, each verified by reading the mode back.
-* The final picture mode was seen to drift after the HDMI writes, so it is
-  checked once more and repaired at most once.
+* Game Optimizer/ALLM/VRR/4:4:4 are hidden settings, written via Luna in a
+  fixed order and not readable.
+* Changing the Game Optimizer master switch makes the TV renegotiate HDMI:
+  the signal drops ~0.75 s after the write and returns ~2.4 s later. KWin
+  loses the output (and the HDMI audio sink) for part of that time, so mpv
+  must not start until the signal is back.
+* The TV keeps a picture mode per 4:4:4 Pass Through state and loads it when
+  that flag changes, overriding an earlier picture write. A picture write
+  made while the signal is down is also undone when it returns. So: flags
+  first, wait out the renegotiation, then picture mode and TruMotion.
+* Picture writes never reset the flags (re-sending them changes nothing), so
+  they are written once.
+* Of the three picture-mode write paths only the SSAP system one verifies
+  reliably (~0.1 s); the others are fallbacks.
 """
 
 from __future__ import annotations
@@ -27,9 +34,8 @@ from .config import TvProfile
 from .log import log
 from .webos import WebOSClient
 
-VERIFY_TIMEOUT = 8.0
-RETRY_BACKOFF = (.75, 1.5)  # Between picture-mode write paths.
-SIGNAL_TIMEOUT = 6.0
+VERIFY_TIMEOUT = 3.0   # Per picture-mode write path; the system path verifies in ~0.1 s.
+SIGNAL_TIMEOUT = 6.0   # For the HDMI signal to come back.
 
 
 @dataclass
@@ -43,7 +49,7 @@ class ProfileResult:
 
 
 class TvController:
-    def __init__(self, client: WebOSClient, input_id: str, *, settle: float = 1.0):
+    def __init__(self, client: WebOSClient, input_id: str, *, settle: float = 1.5):
         self.client = client
         self.input_id = input_id
         self.input_app = f"com.webos.app.{input_id.lower().replace('_', '')}"
@@ -93,6 +99,17 @@ class TvController:
         await self.wait_for(self.input_info, lambda i: bool(i.get("hdmiSignalExist")),
                             f"{self.input_id} signal", timeout=SIGNAL_TIMEOUT, interval=.5)
 
+    async def await_renegotiation(self) -> None:
+        """Watch ``settle`` seconds for the HDMI drop a flag change causes; if it comes, wait for the signal."""
+        deadline = time.monotonic() + self.settle
+        while time.monotonic() < deadline:
+            if not (await self.input_info()).get("hdmiSignalExist", True):
+                await self.wait_for(self.input_info, lambda i: bool(i.get("hdmiSignalExist")),
+                                    f"{self.input_id} signal after HDMI renegotiation",
+                                    timeout=SIGNAL_TIMEOUT, interval=.1)
+                return
+            await asyncio.sleep(.1)
+
     async def classify_input(self, profile: TvProfile) -> None:
         def ok(info: dict) -> bool:
             return info.get("label") == profile.label and Path(str(info.get("icon"))).stem == profile.icon
@@ -120,7 +137,7 @@ class TvController:
         if not enabled:
             await self._hidden(master)
         await self._hidden({f"444BypassHDMI{port}": value})
-        await asyncio.sleep(self.settle)
+        await self.await_renegotiation()
 
     # --- Picture ----------------------------------------------------------
 
@@ -131,11 +148,11 @@ class TvController:
         hdmi = self.input_id.lower().replace("_", "")
         dynamic_range = "dolbyHdr" if mode.lower().startswith("dolby") else "hdr" if mode.lower().startswith("hdr") else "sdr"
         writers = [
+            ("system", lambda: self.client.request("settings/setSystemSettings",
+                                                   {"category": "picture", "settings": {"pictureMode": mode}})),
             ("current-app", lambda: self.client.luna("com.webos.settingsservice/setSystemSettings",
                                                      {"category": "picture", "settings": {"pictureMode": mode},
                                                       "current_app": True})),
-            ("system", lambda: self.client.request("settings/setSystemSettings",
-                                                   {"category": "picture", "settings": {"pictureMode": mode}})),
             ("per-input", lambda: self.client.luna("com.webos.settingsservice/setSystemSettings",
                                                    {"category": f"picture${hdmi}.x.2d.{dynamic_range}",
                                                     "settings": {"pictureMode": mode}})),
@@ -151,7 +168,6 @@ class TvController:
                 if index == len(writers) - 1:
                     raise
                 log(f"{name} picture-mode write did not verify; trying the next path ({err}).")
-                await asyncio.sleep(RETRY_BACKOFF[index])
         raise AssertionError("unreachable")
 
     async def set_tru_motion(self, value: str, mode: str) -> bool:
@@ -189,40 +205,26 @@ class TvController:
                 result.note(f"{description} failed: {err}", critical=critical)
                 return None
 
-        await self.ensure_input()
-        await step("Input classification", lambda: self.classify_input(profile), critical=True)
-        errors_before = len(result.errors)
-        await step("HDMI feature flags", lambda: self.set_game_features(profile.game_features), critical=True)
-        hidden_ok = len(result.errors) == errors_before
-
-        wrote = await step("Picture mode", lambda: self.set_picture_mode(profile.picture_mode), critical=False)
-        wrote = wrote is not False  # Unknown (failed) writes count as writes.
-        if profile.tru_motion is not None:
-            motion = await step("TruMotion", lambda: self.set_tru_motion(profile.tru_motion, profile.picture_mode),
-                                critical=False)
-            wrote = wrote or motion is not False
-        if hidden_ok and wrote:
-            await step("HDMI feature flags (after picture changes)",
-                       lambda: self.set_game_features(profile.game_features), critical=True)
+        async def picture() -> None:
+            await step("Picture mode", lambda: self.set_picture_mode(profile.picture_mode), critical=False)
+            if profile.tru_motion is not None:
+                await step("TruMotion", lambda: self.set_tru_motion(profile.tru_motion, profile.picture_mode),
+                           critical=False)
 
         async def final_check() -> None:
-            if not await self.set_picture_mode(profile.picture_mode):
-                return  # Still correct: one read, no writes.
-            if profile.tru_motion is not None:
-                await self.set_tru_motion(profile.tru_motion, profile.picture_mode)
-            if hidden_ok:
-                await self.set_game_features(profile.game_features)
-            await self.wait_for(lambda: self.picture("pictureMode"), lambda m: m == profile.picture_mode,
-                                "Final picture mode", timeout=VERIFY_TIMEOUT)
-            if profile.tru_motion is not None:
-                await self.wait_for(lambda: self.picture("truMotionMode"), lambda v: v == profile.tru_motion,
-                                    "Final TruMotion", timeout=3)
-
-        await step("Final picture verification", final_check, critical=True)
-
-        async def signal() -> None:
             await self.ensure_input()
             await self.ensure_signal()
+            mode = await self.picture("pictureMode")
+            motion = await self.picture("truMotionMode") if profile.tru_motion is not None else None
+            if mode != profile.picture_mode or motion != profile.tru_motion:
+                log(f"Picture settings changed to {mode}/{motion} after being applied; repairing once.")
+                await self.set_picture_mode(profile.picture_mode)
+                if profile.tru_motion is not None:
+                    await self.set_tru_motion(profile.tru_motion, profile.picture_mode)
 
-        await step("HDMI signal check", signal, critical=True)
+        await self.ensure_input()
+        await step("Input classification", lambda: self.classify_input(profile), critical=True)
+        await step("HDMI feature flags", lambda: self.set_game_features(profile.game_features), critical=True)
+        await picture()
+        await step("Final check", final_check, critical=True)
         return result

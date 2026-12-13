@@ -44,9 +44,9 @@ class Sandbox:
     root: Path
     kscreen_state: Path
 
-    def configure(self, tv_port: int, extra: str = "") -> None:
+    def configure(self, tv_port: int, extra: str = "", settle: float = 0) -> None:
         (self.root / "config.toml").write_text(
-            f'[tv]\nhost = "127.0.0.1"\nport = {tv_port}\ntls = false\nsettle = 0\n'
+            f'[tv]\nhost = "127.0.0.1"\nport = {tv_port}\ntls = false\nsettle = {settle}\n'
             f'[display]\noutput = "HDMI-A-3"\n{extra}')
 
     @property
@@ -87,7 +87,6 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.delenv("NO_COLOR", raising=False)
     # Keep failure-path tests fast; the real values only matter on real hardware.
     monkeypatch.setattr(tv_module, "VERIFY_TIMEOUT", .3)
-    monkeypatch.setattr(tv_module, "RETRY_BACKOFF", (0, 0))
     monkeypatch.setattr(tv_module, "SIGNAL_TIMEOUT", .3)
     return Sandbox(tmp_path, state)
 
@@ -123,9 +122,9 @@ def clips(pytestconfig: pytest.Config) -> dict[str, Path]:
 
 
 async def play(sandbox: Sandbox, tv: FakeTV, movie: Path, *, stop_after: float | None = None,
-               mpv_args: tuple[str, ...] = (), extra_config: str = "") -> tuple[int, PlaybackUI]:
+               mpv_args: tuple[str, ...] = (), extra_config: str = "", settle: float = 0) -> tuple[int, PlaybackUI]:
     """Run one in-process playback session against the simulated hardware."""
-    sandbox.configure(tv.port, extra_config)
+    sandbox.configure(tv.port, extra_config, settle)
     stop = asyncio.Event()
     if stop_after is not None:
         asyncio.get_running_loop().call_later(stop_after, stop.set)

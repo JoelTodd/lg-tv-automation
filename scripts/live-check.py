@@ -49,14 +49,14 @@ def main() -> int:
         path = clip(name)
         started = time.monotonic()
         done = subprocess.run([*command, str(path), "--", f"--length={args.seconds}", "--mute=yes"],
-                              stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         total = time.monotonic() - started
         first = re.search(r"Playing ([\d.]+)s after launch", done.stderr)
         problems = [line for line in done.stderr.splitlines() if re.search(r"fail|error|degraded", line, re.I)]
         ok = done.returncode == 0 and first is not None
         failures += not ok
         print(f"{name:6} {'ok' if ok else f'FAILED (exit {done.returncode})':18} "
-              f"first frame {first.group(1) if first else '—':>5}s   total {total:5.1f}s")
+              f"first frame {first.group(1) if first else '—':>5}s   total {total:5.1f}s", flush=True)
         for line in problems:
             print("       " + line.strip())
         if not ok:

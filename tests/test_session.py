@@ -57,7 +57,7 @@ def test_hdr_movie_toggles_hdr_and_wcg_in_one_call(sandbox, clips):
         ["output.HDMI-A-3.hdr.enable", "output.HDMI-A-3.wcg.enable"],
         ["output.HDMI-A-3.hdr.disable", "output.HDMI-A-3.wcg.disable"],
     ]
-    assert any(c["settings"].get("pictureMode") == "hdrFilmMaker" for c in tv.luna_calls)
+    assert ("settings/setSystemSettings", {"category": "picture", "settings": {"pictureMode": "hdrFilmMaker"}}) in tv.requests
     desktop_ok(sandbox, tv)
 
 
@@ -248,3 +248,15 @@ def test_concurrent_sessions_are_refused(sandbox, clips):
             return tv
 
     assert asyncio.run(scenario()).connections == 0
+
+
+def test_display_settings_lost_in_the_hdmi_renegotiation_are_reapplied(sandbox, clips):
+    async def scenario():
+        tv = FakeTV(renegotiation=(.02, .05), on_drop=lambda: sandbox.set_output(hdr=False, wcg=False))
+        async with tv:
+            return await play(sandbox, tv, clips["hdr"], settle=.15)
+
+    result, ui = asyncio.run(scenario())
+    assert result == 0
+    assert any("reapplied" in e.message for e in ui.events)
+    assert sandbox.kscreen_changes()[-2] == ["output.HDMI-A-3.hdr.enable", "output.HDMI-A-3.wcg.enable"]

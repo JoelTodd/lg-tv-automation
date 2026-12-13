@@ -79,6 +79,7 @@ class Workstation:
         self.tv = TvController(self.client, config.tv.input, settle=config.tv.settle)
         self.output: Output | None = None
         self.baseline: DisplayState | None = None
+        self.target: DisplayState | None = None
         self.display_touched = self.tv_touched = False
 
     async def connect(self) -> None:
@@ -102,8 +103,13 @@ class Workstation:
             mode = next(m for m in self.output.modes if m.id == target.mode_id)
             self.ui.display_note = f"{mode.refresh:.0f} Hz for {fps:g} fps"
         save_baseline(self.output.name, self.baseline)
-        self.display_touched = True
+        self.display_touched, self.target = True, target
         await asyncio.to_thread(self.display.apply, target)
+
+    async def confirm_display(self, target: DisplayState) -> None:
+        """After the TV's HDMI renegotiation (a hotplug for KWin), make sure the output is back as ``target``."""
+        if await asyncio.to_thread(self.display.apply, target):
+            log("The display lost its settings while the TV renegotiated HDMI; reapplied them.")
 
     async def prepare_tv(self, *, hdr: bool) -> None:
         self.ui.set_phase("Preparing TV")
@@ -114,6 +120,8 @@ class Workstation:
             raise RuntimeError("TV preparation failed: " + "; ".join(result.errors))
         if result.warnings:
             log("Playback continues with a degraded TV profile: " + "; ".join(result.warnings))
+        if self.target is not None:
+            await self.confirm_display(self.target)
 
     async def restore(self) -> list[str]:
         """Put back everything touched; never raises. Returns the failures."""
@@ -132,6 +140,8 @@ class Workstation:
                     await self.client.connect()
                     result = await self.tv.apply(self.config.desktop_profile())
                 failures += result.errors + result.warnings
+                if self.display_touched and self.baseline is not None:
+                    await self.confirm_display(desktop_state(self.baseline, hdr=self.config.desktop.hdr))
             except Exception as err:
                 failures.append(f"TV restore failed: {err or type(err).__name__}")
         self.ui.set_phase("Disconnecting")

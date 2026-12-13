@@ -3,7 +3,11 @@
 It models only what lg-tv-play relies on (input, classification, picture mode,
 per-mode TruMotion, hidden "other" settings via the alert/Luna trick, the
 pointer socket and screenshots), records every request, and has switches to
-reproduce the failure modes seen on the real TV.
+reproduce the failure modes seen on the real TV. Like the real C4, it keeps a
+picture mode per 4:4:4 Pass Through state and loads it when that flag changes.
+With ``renegotiation`` set, changing the Game Optimizer master switch drops the
+HDMI signal after a delay, and the signal's return undoes picture writes made
+while it was down.
 """
 
 from __future__ import annotations
@@ -38,6 +42,9 @@ class FakeTV:
     fail_uris: set[str] = field(default_factory=set)
     silent_uris: set[str] = field(default_factory=set)  # Never answered.
     signal_after_launch: bool = True
+    renegotiation: tuple[float, float] | None = None  # (delay, duration) of the HDMI drop after a flag change.
+    memory: dict[str, str] = field(default_factory=dict)  # 4:4:4 Pass Through ("on"/"off") -> picture mode.
+    on_drop: Any = None  # Called when the signal drops (e.g. to make the fake KWin forget the output's settings).
     # Records
     requests: list[tuple[str, dict]] = field(default_factory=list)
     luna_calls: list[dict] = field(default_factory=list)
@@ -131,7 +138,7 @@ class FakeTV:
                 return {"settings": {key: values[key]}}
             case "settings/setSystemSettings":
                 if "system" not in self.ignore_picture_paths:
-                    self.picture_mode = payload["settings"]["pictureMode"]
+                    self._set_picture(payload["settings"]["pictureMode"])
                 return {}
             case "system.notifications/createAlert":
                 alert_id = f"alert-{len(self._alerts) + 1}"
@@ -154,17 +161,46 @@ class FakeTV:
         self.luna_calls.append(params)
         category, settings = params["category"], params["settings"]
         if category == "other":
+            optimizer, pass_through = self.other.get("gameOptimization"), self._pass_through()
             self.other.update(settings)
             if self.drift_to is not None:
                 self.picture_mode, self.drift_to = self.drift_to, None
+            if self._pass_through() != pass_through:
+                self.picture_mode = self.memory.get(self._pass_through(), self.picture_mode)
+            if self.renegotiation is not None and self.other.get("gameOptimization") != optimizer:
+                self._renegotiate()
             return
         path = "current-app" if category == "picture" else "per-input"
         if "pictureMode" in settings and path not in self.ignore_picture_paths:
-            self.picture_mode = settings["pictureMode"]
+            self._set_picture(settings["pictureMode"])
         if "truMotionMode" in settings:
             # "picture$hdmi1.<mode>.2d.x" targets one mode; plain "picture" the active one.
             mode = category.split(".")[1] if category.startswith("picture$") else self.picture_mode
             self.motion[mode] = settings["truMotionMode"]
+
+    def _pass_through(self) -> str | None:
+        return self.other.get("444BypassHDMI1")
+
+    def _set_picture(self, mode: str) -> None:
+        self.picture_mode = mode
+        if self.signal and self._pass_through() is not None:
+            self.memory[self._pass_through()] = mode
+
+    def _renegotiate(self) -> None:
+        delay, duration = self.renegotiation
+        loop = asyncio.get_running_loop()
+
+        def back() -> None:
+            self.signal = True
+            self.picture_mode = self.memory.get(self._pass_through(), self.picture_mode)
+
+        def drop() -> None:
+            self.signal = False
+            if self.on_drop is not None:
+                self.on_drop()
+
+        loop.call_later(delay, drop)
+        loop.call_later(delay + duration, back)
 
     # --- Assertions helpers ---------------------------------------------------
 

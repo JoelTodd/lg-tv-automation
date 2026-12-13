@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
+import time
 
 import pytest
 from fakes.tv import CLIENT_KEY, FakeTV
@@ -15,14 +16,14 @@ from lg_tv_automation.webos import WebOSClient, WebOSError
 CONFIG = Config()
 
 
-def run(tv: FakeTV, scenario):
+def run(tv: FakeTV, scenario, settle: float = 0):
     """Connect a controller to ``tv`` and run ``scenario(controller)``."""
     async def main():
         async with tv:
             client = WebOSClient("127.0.0.1", client_key_path(), port=tv.port, tls=False)
             await client.connect()
             try:
-                return await scenario(TvController(client, "HDMI_1", settle=0))
+                return await scenario(TvController(client, "HDMI_1", settle=settle))
             finally:
                 await client.close()
     return asyncio.run(main())
@@ -77,9 +78,10 @@ def test_movie_profile_from_desktop(sandbox):
     assert result.errors == [] and result.warnings == []
     assert (tv.label, tv.icon, tv.picture_mode, tv.motion["hdrFilmMaker"]) == ("Blu-ray Player", "bluray", "hdrFilmMaker", "cinemaClear")
     assert tv.game_features() == "off"
-    # Disabling: master switch after ALLM/VRR, 4:4:4 last; resent after the picture writes.
-    batch = ["gameOptimization", "enableALLM", "gameMode", "444BypassHDMI1"]
-    assert hidden_order(tv) == batch * 2
+    # Disabling: master switch after ALLM/VRR, 4:4:4 last; written once.
+    assert hidden_order(tv) == ["gameOptimization", "enableALLM", "gameMode", "444BypassHDMI1"]
+    # The SSAP system path is tried first and is enough.
+    assert not [c for c in tv.luna_calls if c["category"] != "other" and "pictureMode" in c["settings"]]
 
 
 def test_desktop_profile_enables_master_switch_first(sandbox):
@@ -99,17 +101,38 @@ def test_already_satisfied_profile_needs_one_hidden_batch(sandbox):
 
 
 def test_picture_mode_falls_back_to_the_next_write_path(sandbox):
-    tv = FakeTV(ignore_picture_paths={"current-app"})
+    tv = FakeTV(ignore_picture_paths={"system"})
     result = run(tv, lambda c: c.apply(CONFIG.movie_profile(hdr=False)))
     assert result.errors == [] and tv.picture_mode == "filmMaker"
-    assert "settings/setSystemSettings" in tv.uris()
+    assert any(c["category"] == "picture" and "pictureMode" in c["settings"] for c in tv.luna_calls)
+
+
+@pytest.mark.parametrize("profile", ["movie", "desktop"])
+def test_waits_out_hdmi_renegotiation_before_picture_writes(sandbox, profile):
+    """Like the real C4: 4:4:4 loads a remembered mode, Game Optimizer drops HDMI, writes during the drop are undone."""
+    start = {"other": {"gameOptimization": "on", "444BypassHDMI1": "on"}, "picture_mode": "expert1"} \
+        if profile == "movie" else {"other": {"gameOptimization": "off", "444BypassHDMI1": "off"},
+                                    "picture_mode": "filmMaker", "label": "Blu-ray Player", "icon": "bluray"}
+    tv = FakeTV(renegotiation=(.05, .15), memory={"on": "filmMaker", "off": "expert1"}, **start)  # Both wrong.
+    target = CONFIG.movie_profile(hdr=False) if profile == "movie" else CONFIG.desktop_profile()
+    result = run(tv, lambda c: c.apply(target), settle=.3)
+    assert result.errors == [] and tv.signal
+    assert tv.picture_mode == target.picture_mode
+    assert tv.memory[tv._pass_through()] == target.picture_mode  # Written after the signal returned, so it sticks.
+
+
+def test_no_renegotiation_costs_only_the_settle_window(sandbox):
+    tv = FakeTV()
+    t = time.monotonic()
+    result = run(tv, lambda c: c.apply(CONFIG.desktop_profile()), settle=.2)
+    assert result.errors == [] and .2 <= time.monotonic() - t < 1
 
 
 def test_unsettable_picture_mode_is_a_critical_failure(sandbox):
     tv = FakeTV(ignore_picture_paths={"current-app", "system", "per-input"})
     result = run(tv, lambda c: c.apply(CONFIG.movie_profile(hdr=False)))
     assert any(w.startswith("Picture mode failed") for w in result.warnings)
-    assert any(e.startswith("Final picture verification failed") for e in result.errors)
+    assert any(e.startswith("Final check failed") for e in result.errors)
 
 
 def test_drift_after_hidden_writes_is_repaired_once(sandbox):

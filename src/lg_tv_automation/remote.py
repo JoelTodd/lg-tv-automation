@@ -111,7 +111,10 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     if allowed is not None and args.target not in allowed:
         parser.error(f"{args.action} target must be one of: {', '.join(allowed)}")
     if args.settle is None:
-        args.settle = {"button": .35, "launch": .8, "done": .8}.get(args.action, 0)
+        # Measured on the C4: overlays take ~2.5 s to draw, submenus ~1 s, focus moves ~0.5 s.
+        key_settle = {"QMENU": 2.5, "ADVANCE_SETTING": 2.5, "MENU": 2.5, "ENTER": 1.2, "BACK": 1.0}
+        args.settle = key_settle.get(args.target, .6) if args.action == "button" else \
+            {"launch": 2.0, "done": .8}.get(args.action, 0)
     if not math.isfinite(args.settle) or not 0 <= args.settle <= 3:
         parser.error("--settle must be between 0 and 3 seconds")
     return args
