@@ -7,6 +7,7 @@ $FAKE_MPV_STUBBORN  ignore SIGTERM (tests the kill fallback)
 $FAKE_MPV_HANG      after EOF, close IPC and never exit, ignoring SIGTERM
                     (the Vulkan Video shutdown deadlock)
 $FAKE_MPV_ARGS      file to which argv is written as JSON
+$FAKE_MPV_COMMANDS  file to which each pause get/set is appended as a JSON line
 """
 
 import asyncio
@@ -38,12 +39,26 @@ async def main() -> int:
     async def serve(reader, writer):
         clients.append(writer)
         writer.write(json.dumps({"event": "playback-restart"}).encode() + b"\n")
+        try:
+            await handle(reader, writer)
+        finally:
+            clients.remove(writer)
+
+    async def handle(reader, writer):
         while line := await reader.readline():
             command = json.loads(line).get("command", [])
             if command[:1] == ["observe_property"]:
                 _, index, name = command
                 writer.write(json.dumps({"event": "property-change", "id": index, "name": name,
                                          "data": VALUES.get(name)}).encode() + b"\n")
+            elif command[:2] in (["get_property", "pause"], ["set_property", "pause"]):
+                if command[0] == "set_property":
+                    VALUES["pause"] = bool(command[2])
+                if os.environ.get("FAKE_MPV_COMMANDS"):
+                    with open(os.environ["FAKE_MPV_COMMANDS"], "a") as handle:
+                        handle.write(json.dumps(command) + "\n")
+                reply = {"error": "success", "data": VALUES["pause"], "request_id": json.loads(line).get("request_id")}
+                writer.write(json.dumps(reply).encode() + b"\n")
             elif command[:1] == ["quit"]:
                 done.set()
 

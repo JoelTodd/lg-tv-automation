@@ -89,6 +89,8 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(tv_module, "VERIFY_TIMEOUT", .15)
     monkeypatch.setattr("lg_tv_automation.webos.CONNECT_RETRY_DELAY", 0)
     monkeypatch.setattr(tv_module, "SIGNAL_TIMEOUT", .3)
+    monkeypatch.setattr("lg_tv_automation.guard.POLL_INTERVAL", .05)
+    monkeypatch.setattr("lg_tv_automation.guard.QUIET", .1)
     return Sandbox(tmp_path, state)
 
 

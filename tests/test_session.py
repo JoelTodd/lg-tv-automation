@@ -278,3 +278,44 @@ def test_mpv_hanging_after_playback_is_stopped_and_counts_as_played(sandbox, cli
     assert result == 0
     assert any("did not exit" in e.message for e in ui.events)
     desktop_ok(sandbox, tv)
+
+
+def test_guard_pauses_through_a_mid_film_hdmi_drop_and_repairs_the_reload(sandbox, clips, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_MPV_SECONDS", ".8")
+    monkeypatch.setenv("FAKE_MPV_COMMANDS", str(tmp_path / "commands"))
+
+    async def scenario():
+        async with FakeTV() as tv:
+            def start(uri):  # The guard has started watching: playback is under way.
+                if uri == "settings/getSystemSettings":
+                    tv.hiccup(after=.1, duration=.2, reload="expert1")
+            tv.on_subscribe = start
+            result, ui = await play(sandbox, tv, clips["sdr24"])
+            return result, ui, tv
+
+    result, ui, tv = asyncio.run(scenario())
+    assert result == 0
+    commands = [json.loads(line) for line in (tmp_path / "commands").read_text().splitlines()]
+    assert ["set_property", "pause", True] in commands and commands[-1] == ["set_property", "pause", False]
+    messages = " | ".join(e.message for e in ui.events)
+    assert "lost the picture; paused" in messages and "resumed playback" in messages
+    assert "restoring filmMaker" in messages
+    assert ("settings/setSystemSettings", {"category": "picture", "settings": {"pictureMode": "filmMaker"}}) in tv.requests[-40:]
+    desktop_ok(sandbox, tv)
+
+
+def test_guard_keeps_a_picture_change_made_with_the_remote(sandbox, clips, monkeypatch):
+    monkeypatch.setenv("FAKE_MPV_SECONDS", ".8")
+
+    async def scenario():
+        async with FakeTV() as tv:
+            tv.on_subscribe = lambda uri: tv.change(.1, picture_mode="vivid") if "Settings" in uri else None
+            result, ui = await play(sandbox, tv, clips["sdr24"])
+            return result, ui, tv
+
+    result, ui, tv = asyncio.run(scenario())
+    assert result == 0
+    assert any("Picture changed to vivid/" in e.message and "keeping it" in e.message for e in ui.events)
+    writes = [p for uri, p in tv.requests if uri == "settings/setSystemSettings"]
+    assert {"category": "picture", "settings": {"pictureMode": "filmMaker"}} in writes  # Profile setup only...
+    assert writes.count({"category": "picture", "settings": {"pictureMode": "filmMaker"}}) == 1  # ...no fight.

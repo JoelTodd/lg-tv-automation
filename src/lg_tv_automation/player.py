@@ -13,11 +13,13 @@ import json
 import os
 import pty
 import tempfile
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, suppress
 from importlib import resources
 from pathlib import Path
 
 from .dashboard import PROPERTIES, PlaybackUI
+from .guard import Pause
 from .spectrum import watch_spectrum
 
 PROFILE = resources.files(__package__).joinpath("mpv.conf")
@@ -29,6 +31,36 @@ EXIT_GRACE = 5.0  # Seconds mpv gets to exit after playback ends before it is st
 def command(movie: Path, ipc: Path, *, dashboard: bool, extra: list[str]) -> list[str]:
     return ["mpv", f"--include={PROFILE}", f"--input-ipc-server={ipc}",
             *(DASHBOARD_ARGS if dashboard else ()), *extra, "--", str(movie)]
+
+
+async def ipc(path: Path, *command: object, timeout: float = 3) -> object:
+    """One mpv IPC command on a connection of its own; returns its ``data``."""
+    async with asyncio.timeout(timeout):
+        reader, writer = await asyncio.open_unix_connection(path)
+        try:
+            writer.write(json.dumps({"command": list(command), "request_id": 1}).encode() + b"\n")
+            await writer.drain()
+            while line := await reader.readline():
+                reply = json.loads(line)
+                if reply.get("request_id") == 1:
+                    if reply.get("error") not in (None, "success"):
+                        raise RuntimeError(f"mpv {command[0]} failed: {reply['error']}")
+                    return reply.get("data")
+            raise RuntimeError("mpv closed its IPC connection.")
+        finally:
+            writer.close()
+
+
+def pauser(path: Path) -> Pause:
+    async def pause(on: bool) -> bool:
+        try:
+            if on and await ipc(path, "get_property", "pause"):
+                return False  # Already paused by the viewer: leave it to them.
+            await ipc(path, "set_property", "pause", on)
+            return True
+        except (OSError, TimeoutError, RuntimeError, ValueError):
+            return False
+    return pause
 
 
 class PtyOutput:
@@ -140,25 +172,31 @@ async def stop_process(proc: asyncio.subprocess.Process, *, grace: float = 3.0) 
         await proc.wait()
 
 
-async def play(movie: Path, extra: list[str], ui: PlaybackUI, stop: asyncio.Event) -> int:
-    """Play until mpv exits or ``stop`` is set. Returns mpv's exit status."""
+async def play(movie: Path, extra: list[str], ui: PlaybackUI, stop: asyncio.Event,
+               guard: Callable[[Pause], Awaitable[None]] | None = None) -> int:
+    """Play until mpv exits or ``stop`` is set. Returns mpv's exit status.
+
+    ``guard``, if given, runs alongside playback with a way to pause mpv.
+    """
     dashboard = ui.enabled
     async with AsyncExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="lg-tv-play-")))
-        ipc = directory / "mpv.sock"
+        ipc_path = directory / "mpv.sock"
         output = await stack.enter_async_context(PtyOutput()) if dashboard else None
         redirect = {"stdout": output.slave, "stderr": asyncio.subprocess.STDOUT} if output else {}
         try:
             proc = await asyncio.create_subprocess_exec(
-                *command(movie, ipc, dashboard=dashboard, extra=extra), **redirect)
+                *command(movie, ipc_path, dashboard=dashboard, extra=extra), **redirect)
         except FileNotFoundError:
             raise RuntimeError("mpv is not installed.") from None
         finished = asyncio.Event()
-        helpers = [asyncio.create_task(observe(ipc, ui, finished))]
+        helpers = [asyncio.create_task(observe(ipc_path, ui, finished))]
+        relay = None
         if output is not None:
             output.close_slave()  # mpv holds its own copy; EOF arrives when it exits.
-            helpers.append(asyncio.create_task(relay_output(output.reader, ui)))
-            helpers.append(asyncio.create_task(watch_spectrum(proc.pid, ui)))
+            relay = asyncio.create_task(relay_output(output.reader, ui))
+            helpers += [relay, asyncio.create_task(watch_spectrum(proc.pid, ui))]
+        guarding = asyncio.create_task(guard(pauser(ipc_path))) if guard is not None else None
         exited = asyncio.create_task(proc.wait())
         stopped = asyncio.create_task(stop.wait())
         overdue = asyncio.create_task(exit_overdue(proc, finished))
@@ -169,12 +207,15 @@ async def play(movie: Path, extra: list[str], ui: PlaybackUI, stop: asyncio.Even
         finally:
             stopped.cancel()
             overdue.cancel()
+            if guarding is not None:  # Before anything else touches the TV.
+                guarding.cancel()
+                await asyncio.gather(guarding, return_exceptions=True)
             await stop_process(proc)
             ui.player_exit = proc.returncode
             # Let the output relay drain what mpv printed while exiting.
-            for task in helpers[1:2]:
+            if relay is not None:
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(task), 1)
+                    await asyncio.wait_for(asyncio.shield(relay), 1)
             for task in helpers:
                 task.cancel()
             await asyncio.gather(*helpers, exited, stopped, overdue, return_exceptions=True)

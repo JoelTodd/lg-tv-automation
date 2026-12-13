@@ -21,6 +21,7 @@ from . import player
 from .config import Config, client_key_path, runtime_dir
 from .dashboard import PlaybackUI
 from .display import Display, DisplayState, Output, desktop_state, movie_state
+from .guard import PlaybackGuard, Targets
 from .log import log
 from .media import probe, resolve_movie
 from .tv import TvController
@@ -178,7 +179,10 @@ async def play_movie(movie: Path, config: Config, ui: PlaybackUI, stop: asyncio.
             await station.prepare_tv(hdr=media.hdr)
             _checkpoint(stop)
             ui.set_phase("Playback")
-            status = await player.play(path, [*config.mpv.args, *mpv_args], ui, stop)
+            profile = config.movie_profile(hdr=media.hdr)
+            targets = Targets(profile.picture_mode, profile.tru_motion)
+            status = await player.play(path, [*config.mpv.args, *mpv_args], ui, stop,
+                                       guard=lambda pause: PlaybackGuard(station.tv, targets, pause).run())
             if stop.is_set() or status == player.QUIT_BY_USER:
                 result = 130
             elif status:
