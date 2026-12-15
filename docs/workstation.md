@@ -50,6 +50,14 @@ Checked on screen with the remote in each state, with the EDID override active:
 | SDR movie | FILMMAKER | off | off | off | off |
 | HDR movie | HDR FILMMAKER (Dynamic Tone Mapping HGIG) | off | off | off | off |
 
+Inside HDR FILMMAKER on HDMI 1 (set by hand for accuracy, dark-room viewing,
+15 Dec 2026; lg-tv-play doesn't write these): OLED Pixel Brightness 100,
+contrast 100, black level 50, colour 50, tint 0, sharpness 0, Warm 50,
+colour gamut Auto, Peak Brightness High, Super Resolution, Smooth Gradation,
+both noise reductions and AI Picture Pro/AI Brightness/AI Genre/Expression
+Enhancer off, Real Cinema on. TruMotion stays Cinematic Movement (lg-tv-play
+sets it). SDR FILMMAKER on HDMI 1 hasn't had this pass.
+
 Measured: only the Game Optimizer switch makes the TV renegotiate HDMI
 (signal down ~0.75–3.1 s after the write). KWin sees that as the output and
 HDMI audio sink unplugging for ~1.2 s, and keeps the mode/HDR settings when it
@@ -89,6 +97,14 @@ offers *Dolby Vision PC*, which nothing on Linux can drive yet.
   warning on the test card starts at the 709 marks). mpv.conf sets
   `target-gamut=bt.2020`, so the TV maps colours to its ~P3 panel itself:
   ramps then saturate visibly further (13 Dec 2026).
+- A saturated fire ramp (orange→red, 30–2,000 nits) compared with the TV's
+  own player (static tone mapping from the file's metadata): mpv's
+  `gamut-mapping-mode=perceptual` (its default, and its best mode here) thins
+  pure red into orange from ~200 nits, while the TV holds red to ~500 nits.
+  mpv models an ideal 980-nit BT.2020 display, so pure P3 red can only
+  reach ~300 nits there. 15 Dec 2026.
+- mpv uses HDR10+ scene peaks when a file has them; it ignores Dolby Vision
+  L1 data with these settings.
 - A/B with the test card: 203-nit UI and BT.2020 colours look the same on
   1,000- and 4,000-nit masters; the 4,000-nit ladder tracks to ~800-1,000
   nits, then rolls off with smaller but distinct steps.
